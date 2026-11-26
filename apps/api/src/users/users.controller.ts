@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Req } from '@nestjs/common';
-import { IsArray, IsBoolean, IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
+import { Body, Controller, Get, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { IsBoolean, IsEnum, IsObject, IsOptional, IsString, MinLength } from 'class-validator';
 import { Role } from '@prisma/client';
 import { UsersService } from './users.service';
 import { Roles } from '../common/guards';
+import { SettingsGateGuard } from '../settings/settings-gate';
 
 class CreateUserDto {
   @IsString() username!: string;
@@ -11,17 +12,33 @@ class CreateUserDto {
   @IsEnum(Role) role!: Role;
 }
 
+class ChangePasswordDto {
+  @IsString() @MinLength(1) currentPassword!: string;
+  @IsString() @MinLength(4) newPassword!: string;
+}
+
 class UpdateUserDto {
   @IsOptional() @IsString() fullName?: string;
   @IsOptional() @IsEnum(Role) role?: Role;
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsString() @MinLength(4) password?: string;
+  @IsOptional() @IsObject() permissions?: Record<string, unknown>;
 }
 
 @Controller('users')
 @Roles(Role.ADMIN)
+@UseGuards(SettingsGateGuard)
 export class UsersController {
   constructor(private users: UsersService) {}
+
+  @Post('me/password')
+  @Roles()
+  changePassword(
+    @Req() req: { user: { userId: string } },
+    @Body() dto: ChangePasswordDto,
+  ) {
+    return this.users.changePassword(req.user.userId, dto.currentPassword, dto.newPassword);
+  }
 
   @Get()
   findAll() {
@@ -34,8 +51,8 @@ export class UsersController {
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
-    return this.users.update(id, dto);
+  update(@Param('id') id: string, @Body() dto: UpdateUserDto, @Req() req: { user: { userId: string } }) {
+    return this.users.update(id, dto, req.user.userId);
   }
 
   @Get('me/warehouses')

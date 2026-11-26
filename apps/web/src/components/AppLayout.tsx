@@ -39,7 +39,11 @@ export function AppLayout() {
   const navigate = useNavigate();
 
   const current = NAV_ITEMS.find((item) => (item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)));
-  const actions = QUICK_ACTIONS.filter((item) => canAccess(user?.role, item.roles));
+  const allowed = (page?: string, roles?: Parameters<typeof canAccess>[1]) => {
+    if (user?.access && page) return !!user.access[page]?.view;
+    return canAccess(user?.role, roles);
+  };
+  const actions = QUICK_ACTIONS.filter((item) => allowed(item.page, item.roles));
   const unreadCount = unread;
 
   useEffect(() => {
@@ -53,14 +57,34 @@ export function AppLayout() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      const key = event.key.toLowerCase();
+      const inField = event.target instanceof HTMLElement && (
+        event.target.tagName === 'INPUT'
+        || event.target.tagName === 'TEXTAREA'
+        || event.target.tagName === 'SELECT'
+        || event.target.isContentEditable
+      );
+
+      if ((event.ctrlKey || event.metaKey) && key === 'k') {
         event.preventDefault();
         setSearchOpen(true);
+        return;
+      }
+
+      // Ctrl+حرف — اختصار التنقل بين الصفحات
+      if (!inField && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && key.length === 1) {
+        const hit = NAV_ITEMS.find(
+          (item) => item.shortcut?.toLowerCase() === key && allowed(item.page, item.roles),
+        );
+        if (hit) {
+          event.preventDefault();
+          navigate(hit.to);
+        }
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [navigate, user]);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,7 +147,7 @@ export function AppLayout() {
         </div>
         <nav className="relative flex-1 space-y-4 overflow-y-auto px-3 py-4 [scrollbar-width:thin]">
           {NAV_GROUPS.map((group) => {
-            const items = group.items.filter((item) => canAccess(user?.role, item.roles));
+            const items = group.items.filter((item) => allowed(item.page, item.roles));
             if (!items.length) return null;
             return (
             <div key={group.label}>
@@ -134,7 +158,7 @@ export function AppLayout() {
                     key={item.to}
                     to={item.to}
                     end={item.end}
-                    title={item.label}
+                    title={item.shortcut ? `${item.label} · Ctrl+${item.shortcut}` : item.label}
                     className={({ isActive }) =>
                       `group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                         isActive ? 'bg-white text-brand-800 shadow-lg shadow-black/20' : 'text-brand-100 hover:bg-white/10 hover:text-white'
@@ -147,7 +171,14 @@ export function AppLayout() {
                         <span className={`grid h-7 w-7 place-items-center rounded-lg transition ${isActive ? 'bg-brand-700 text-white' : 'bg-white/5 group-hover:bg-white/15'}`}>
                           <item.icon size={16} />
                         </span>
-                        {item.label}
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.shortcut && (
+                          <kbd className={`ms-auto shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${
+                            isActive ? 'bg-brand-100 text-brand-700' : 'bg-white/10 text-brand-200'
+                          }`}>
+                            Ctrl+{item.shortcut}
+                          </kbd>
+                        )}
                       </>
                     )}
                   </NavLink>
@@ -194,7 +225,6 @@ export function AppLayout() {
               <span className="truncate">بحث عام</span>
               <kbd className="ms-auto hidden rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] sm:inline">Ctrl K</kbd>
             </button>
-
             <div className="relative">
               <button className="rounded-xl p-2 text-slate-600 hover:bg-slate-100" onClick={() => setQuickOpen((value) => !value)} title="إجراءات سريعة" aria-label="إجراءات سريعة">
                 <Zap size={18} />

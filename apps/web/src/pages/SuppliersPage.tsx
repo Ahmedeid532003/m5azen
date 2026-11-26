@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowDownCircle, ArrowUpCircle, FileText, Hash, MapPin, Pencil, Phone, Plus, Printer, Truck, Wallet } from 'lucide-react';
-import ExcelJS from 'exceljs';
+import { useEffect, useState } from 'react';
+import { ArrowDownCircle, ArrowUpCircle, FileText, Hash, MapPin, Pencil, Phone, Plus, Printer, Truck, Wallet, Warehouse } from 'lucide-react';
+import { loadExcel } from '../lib/excel';
 import { api, formatDate, formatMoney, initialQuery } from '../lib/api';
 import { urgentInvoiceDate } from '../lib/due';
 import { DueAmount } from '../components/DueAmount';
-import { usePagedList } from '../lib/paging';
 import { useColumns } from '../lib/columns';
 import { useToast } from '../lib/feedback';
 import { FilterOption, IconAction, ListBar } from '../components/ListBar';
+import { WarehouseMultiSelect } from '../components/WarehouseMultiSelect';
+import { LedgerDetailModal } from '../components/LedgerDetailModal';
 import {
-  Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Pager, PrintHeader, StatCard, StatGrid, Table, Td, Th,
+  Badge, Button, Card, Empty, Field, Input, Label, Modal, PageHeader, Pager, PrintHeader, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
 
 type Supplier = {
@@ -20,6 +21,7 @@ type Supplier = {
   address?: string | null;
   balance: number;
   isActive?: boolean;
+  warehouses?: { warehouseId: string; warehouse?: { id: string; name: string } }[];
 };
 
 type StatementRow = {
@@ -31,16 +33,22 @@ type StatementRow = {
   balance: number;
   method?: string | null;
   note?: string | null;
+  kind?: string;
+  id?: string;
 };
 
-type SupplierForm = { code: string; name: string; phone: string; address: string; isActive: boolean };
+type SupplierForm = { code: string; name: string; phone: string; address: string; isActive: boolean; warehouseIds: string[] };
 
-const emptySupplier: SupplierForm = { code: '', name: '', phone: '', address: '', isActive: true };
+const emptySupplier: SupplierForm = { code: '', name: '', phone: '', address: '', isActive: true, warehouseIds: [] };
 const SUPPLIER_VIEW = 'm5azen.suppliersView';
 
 export function SuppliersPage() {
   const toast = useToast();
   const [items, setItems] = useState<Supplier[]>([]);
+  const [listPage, setListPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState({ debitCount: 0, creditCount: 0 });
   const [search, setSearch] = useState(initialQuery);
   const [listView, setListView] = useState<'all' | 'debit' | 'credit'>('all');
   const [view, setView] = useState<'table' | 'cards'>(() => (localStorage.getItem(SUPPLIER_VIEW) === 'cards' ? 'cards' : 'table'));
@@ -49,7 +57,9 @@ export function SuppliersPage() {
   const [saving, setSaving] = useState(false);
   const [stmtOpen, setStmtOpen] = useState(false);
   const [statement, setStatement] = useState<{ supplier: Supplier; statement: StatementRow[]; balance: number } | null>(null);
+  const [ledgerDetail, setLedgerDetail] = useState<{ kind: string; id: string; title: string } | null>(null);
   const [form, setForm] = useState<SupplierForm>(emptySupplier);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [dueDates, setDueDates] = useState<Record<string, string>>({});
   const columns = useColumns('m5azen.cols.suppliers', [
     { id: 'balance', label: 'الرصيد' },
@@ -60,15 +70,19 @@ export function SuppliersPage() {
   ]);
 
   async function load() {
-    const suppliers = await api<Supplier[]>('/suppliers');
-    setItems(suppliers);
-    const purchases = await api<{ status: string; invoiceDate: string; total: number; paidAmount: number; supplier: { id: string } }[]>('/purchases').catch(() => []);
+    const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
+    if (search.trim()) params.set('search', search.trim());
+    if (listView !== 'all') params.set('balance', listView);
+    const suppliers = await api<{ items: Supplier[]; total: number; summary: typeof summary }>(`/suppliers?${params}`);
+    setItems(suppliers.items);
+    setTotal(suppliers.total);
+    setSummary(suppliers.summary);
+    const purchases = await api<{ invoiceDate: string; total: number; paidAmount: number; supplierId: string }[]>('/purchases/dues').catch(() => []);
     const grouped = new Map<string, { invoiceDate: string; remaining: number }[]>();
     for (const inv of purchases) {
-      if (inv.status === 'CANCELLED' || inv.status === 'DRAFT') continue;
-      const rows = grouped.get(inv.supplier.id) || [];
+      const rows = grouped.get(inv.supplierId) || [];
       rows.push({ invoiceDate: inv.invoiceDate, remaining: inv.total - inv.paidAmount });
-      grouped.set(inv.supplier.id, rows);
+      grouped.set(inv.supplierId, rows);
     }
     const dates: Record<string, string> = {};
     grouped.forEach((rows, id) => {
@@ -84,25 +98,26 @@ export function SuppliersPage() {
     return <span className="font-extrabold">{formatMoney(row.balance)}</span>;
   }
 
-  useEffect(() => { load().catch((error) => toast.error(error instanceof Error ? error.message : 'تعذر تحميل الموردين')); }, []);
+  useEffect(() => {
+    api<{ id: string; name: string }[]>('/warehouses').then(setWarehouses).catch(() => setWarehouses([]));
+  }, []);
+  useEffect(() => { setListPage(1); }, [search, listView, pageSize]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      load().catch((error) => toast.error(error instanceof Error ? error.message : 'تعذر تحميل الموردين'));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [listPage, pageSize, search, listView]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((row) => {
-      if (listView === 'debit' && !(row.balance > 0)) return false;
-      if (listView === 'credit' && !(row.balance < 0)) return false;
-      if (!q) return true;
-      return [row.code, row.name, row.phone || '', row.address || ''].some((value) => value.toLowerCase().includes(q));
-    });
-  }, [items, search, listView]);
-
-  const pager = usePagedList(filtered, `${search}:${listView}`);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const pageFrom = total === 0 ? 0 : (Math.min(listPage, pageCount) - 1) * pageSize + 1;
+  const pageTo = Math.min(Math.min(listPage, pageCount) * pageSize, total);
   const formErrors = {
     code: !form.code.trim() ? 'كود المورد مطلوب' : items.some((row) => row.id !== editingId && row.code.toLowerCase() === form.code.trim().toLowerCase()) ? 'الكود مستخدم لمورد آخر' : '',
     name: form.name.trim().length < 2 ? 'اسم المورد حرفين على الأقل' : '',
   };
-  const debitCount = items.filter((row) => row.balance > 0).length;
-  const creditCount = items.filter((row) => row.balance < 0).length;
+  const debitCount = summary.debitCount;
+  const creditCount = summary.creditCount;
 
   function openCreate() {
     setEditingId(null);
@@ -118,6 +133,7 @@ export function SuppliersPage() {
       phone: row.phone || '',
       address: row.address || '',
       isActive: row.isActive !== false,
+      warehouseIds: (row.warehouses || []).map((link) => link.warehouseId),
     });
     setOpen(true);
   }
@@ -131,6 +147,7 @@ export function SuppliersPage() {
         name: form.name.trim(),
         phone: form.phone.trim(),
         address: form.address.trim(),
+        warehouseIds: form.warehouseIds,
         ...(editingId ? { isActive: form.isActive } : {}),
       };
       await api(editingId ? `/suppliers/${editingId}` : '/suppliers', {
@@ -154,10 +171,15 @@ export function SuppliersPage() {
   }
 
   async function exportRows() {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (listView !== 'all') params.set('balance', listView);
+    const rows = await api<Supplier[]>(`/suppliers${params.toString() ? `?${params}` : ''}`);
+    const ExcelJS = await loadExcel();
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('الموردين');
     sheet.addRow(['الكود', 'الاسم', 'الهاتف', 'العنوان', 'الرصيد', 'الحالة']);
-    filtered.forEach((row) => sheet.addRow([row.code, row.name, row.phone || '', row.address || '', row.balance, row.isActive === false ? 'موقوف' : 'نشط']));
+    rows.forEach((row) => sheet.addRow([row.code, row.name, row.phone || '', row.address || '', row.balance, row.isActive === false ? 'موقوف' : 'نشط']));
     const buffer = await workbook.xlsx.writeBuffer();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([buffer]));
@@ -201,10 +223,10 @@ export function SuppliersPage() {
             </div>
           )}
         />
-        {filtered.length === 0 ? <Empty text="لا يوجد موردين مطابقون" hint="غيّر البحث أو التصفية" /> : view === 'cards' ? (
+        {items.length === 0 ? <Empty text="لا يوجد موردين مطابقون" hint="غيّر البحث أو التصفية" /> : view === 'cards' ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {pager.slice.map((row) => (
+              {items.map((row) => (
                 <div key={row.id} className="lift rounded-2xl border border-slate-200 bg-white p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
@@ -230,7 +252,7 @@ export function SuppliersPage() {
                 </div>
               ))}
             </div>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         ) : (
           <>
@@ -246,7 +268,7 @@ export function SuppliersPage() {
                 </tr>
               </thead>
               <tbody>
-                {pager.slice.map((row) => (
+                {items.map((row) => (
                   <tr key={row.id} className={row.balance > 0 ? 'row-debit' : row.balance < 0 ? 'row-credit' : ''}>
                     {columns.visible('balance') && <Td>{supplierBalance(row)}</Td>}
                     {columns.visible('phone') && <Td><bdi dir="ltr" className="font-medium text-slate-600">{row.phone || '—'}</bdi></Td>}
@@ -271,7 +293,7 @@ export function SuppliersPage() {
                 ))}
               </tbody>
             </Table>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         )}
       </Card>
@@ -290,6 +312,17 @@ export function SuppliersPage() {
           <Field label="العنوان" icon={<MapPin size={16} />}>
             <Input value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} />
           </Field>
+          <div>
+            <Label>
+              <span className="inline-flex items-center gap-1.5"><Warehouse size={15} className="text-slate-400" /> المخازن</span>
+            </Label>
+            <WarehouseMultiSelect
+              warehouses={warehouses}
+              value={form.warehouseIds}
+              onChange={(warehouseIds) => setForm({ ...form, warehouseIds })}
+              hint="المورد يظهر ليوزر المخازن دي فقط. لو مفيش اختيار يظهر للكل"
+            />
+          </div>
           {editingId && (
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
               <input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} />
@@ -338,7 +371,20 @@ export function SuppliersPage() {
                   <tr key={index} className={row.debit > 0 ? 'row-debit' : row.credit > 0 ? 'row-credit' : ''}>
                     <Td className="whitespace-nowrap text-slate-600">{formatDate(row.date)}</Td>
                     <Td className="font-semibold">{row.type}</Td>
-                    <Td><span className="font-mono text-xs font-bold text-brand-700" dir="ltr">{row.ref}</span></Td>
+                    <Td>
+                      {row.kind && row.id ? (
+                        <button
+                          type="button"
+                          className="font-mono text-xs font-bold text-brand-700 underline-offset-2 hover:underline"
+                          dir="ltr"
+                          onClick={() => setLedgerDetail({ kind: row.kind!, id: row.id!, title: `${row.type} · ${row.ref}` })}
+                        >
+                          {row.ref}
+                        </button>
+                      ) : (
+                        <span className="font-mono text-xs font-bold text-brand-700" dir="ltr">{row.ref}</span>
+                      )}
+                    </Td>
                     <Td className="text-muted">{row.method || '—'}</Td>
                     <Td className="font-semibold text-emerald-700">{row.debit ? formatMoney(row.debit) : '—'}</Td>
                     <Td className="font-semibold text-rose-700">{row.credit ? formatMoney(row.credit) : '—'}</Td>
@@ -350,6 +396,15 @@ export function SuppliersPage() {
           </div>
         )}
       </Modal>
+
+      <LedgerDetailModal
+        open={!!ledgerDetail}
+        onClose={() => setLedgerDetail(null)}
+        party="supplier"
+        kind={ledgerDetail?.kind}
+        id={ledgerDetail?.id}
+        title={ledgerDetail?.title}
+      />
     </div>
   );
 }

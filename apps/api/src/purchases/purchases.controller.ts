@@ -1,11 +1,14 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
-import { IsArray, IsBoolean, IsEnum, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { IsArray, IsBoolean, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
-import { InvoiceStatus, PaymentMethod, Role } from '@prisma/client';
+import { InvoiceStatus, Role } from '@prisma/client';
 import { PurchasesService } from './purchases.service';
 import { Roles } from '../common/guards';
+import { assertWarehouseAllowed, userWarehouseIds } from '../common/warehouse-scope';
+import { PrismaService } from '../prisma/prisma.service';
 
 class LineDto {
+  @IsOptional() @IsString() id?: string;
   @IsString() productId!: string;
   @IsNumber() quantity!: number;
   @IsNumber() unitCost!: number;
@@ -14,7 +17,22 @@ class LineDto {
   @IsOptional() @IsString() expiryDate?: string;
 }
 
+class TenderDto {
+  @IsOptional() @IsString() id?: string;
+  @IsString() methodId!: string;
+  @IsNumber() amount!: number;
+  @IsOptional() @IsString() referenceNo?: string;
+}
+
+class ScrapDto {
+  @IsOptional() @IsBoolean() withWater?: boolean;
+  @IsOptional() @IsNumber() grossKg?: number;
+  @IsOptional() @IsNumber() priceKg?: number;
+  @IsOptional() @IsString() notes?: string;
+}
+
 class CreatePurchaseDto {
+  @IsOptional() @ValidateNested() @Type(() => ScrapDto) scrap?: ScrapDto | null;
   @IsString() supplierId!: string;
   @IsString() warehouseId!: string;
   @IsOptional() @IsString() invoiceDate?: string;
@@ -22,8 +40,7 @@ class CreatePurchaseDto {
   @IsOptional() @IsNumber() tax?: number;
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsNumber() paidAmount?: number;
-  @IsOptional() @IsString() cashAccountId?: string;
-  @IsOptional() @IsEnum(PaymentMethod) paymentMethod?: PaymentMethod;
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => TenderDto) payments?: TenderDto[];
   @IsOptional() @IsBoolean() confirm?: boolean;
   @IsArray() @ValidateNested({ each: true }) @Type(() => LineDto)
   lines!: LineDto[];
@@ -31,11 +48,33 @@ class CreatePurchaseDto {
 
 @Controller('purchases')
 export class PurchasesController {
-  constructor(private service: PurchasesService) {}
+  constructor(
+    private service: PurchasesService,
+    private prisma: PrismaService,
+  ) {}
 
   @Get()
-  findAll(@Query('status') status?: InvoiceStatus) {
-    return this.service.findAll(status);
+  async findAll(
+    @Req() req: { user: { userId: string; role: string } },
+    @Query('status') status?: InvoiceStatus,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('q') q?: string,
+    @Query('due') due?: string,
+  ) {
+    const warehouseIds = await userWarehouseIds(this.prisma, req.user);
+    return this.service.findAll({ status, page, pageSize, q, due, warehouseIds });
+  }
+
+  @Get('dues')
+  async dues(@Req() req: { user: { userId: string; role: string } }) {
+    const warehouseIds = await userWarehouseIds(this.prisma, req.user);
+    return this.service.dues(warehouseIds);
+  }
+
+  @Get('price-hints')
+  priceHints(@Query('supplierId') supplierId?: string, @Query('excludeInvoiceId') excludeInvoiceId?: string) {
+    return this.service.priceHints(supplierId, excludeInvoiceId);
   }
 
   @Get(':id')
@@ -45,14 +84,19 @@ export class PurchasesController {
 
   @Post()
   @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE)
-  create(@Body() dto: CreatePurchaseDto, @Req() req: { user: { userId: string } }) {
-    return this.service.create({ ...dto, createdById: req.user.userId });
+  async create(
+    @Body() dto: CreatePurchaseDto,
+    @Req() req: { user: { userId: string; role: string } },
+    @Headers('x-idempotency-key') idempotencyKey?: string,
+  ) {
+    await assertWarehouseAllowed(this.prisma, req.user, dto.warehouseId);
+    return this.service.create({ ...dto, createdById: req.user.userId, idempotencyKey });
   }
 
   @Post(':id/confirm')
   @Roles(Role.ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE)
-  confirm(@Param('id') id: string, @Body() body: { cashAccountId?: string }) {
-    return this.service.confirm(id, body.cashAccountId);
+  confirm(@Param('id') id: string, @Body() body: { payments?: TenderDto[] }) {
+    return this.service.confirm(id, body.payments);
   }
 
   @Patch(':id')

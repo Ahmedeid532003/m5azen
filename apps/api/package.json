@@ -9,7 +9,15 @@
     "start:prod": "node -e \"process.env.NODE_ENV='production';require('./dist/main.js')\"",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
-    "prisma:seed": "tsx prisma/seed.ts"
+    "prisma:seed": "tsx prisma/seed.ts",
+    "seed:accounting": "node ../../scripts/seed-accounting-demo.mjs",
+    "test": "tsx --test --test-concurrency=1 test/business.test.ts",
+    "test:accounting-queue": "tsx --test --test-concurrency=1 test/accounting-queue-hardening.test.ts",
+    "test:accounting-sp": "tsx --test --test-concurrency=1 test/accounting-sales-purchases.test.ts",
+    "test:accounting-cash": "tsx --test --test-concurrency=1 test/accounting-cash-treasury.test.ts",
+    "test:accounting-inv": "tsx --test --test-concurrency=1 test/accounting-inventory.test.ts",
+    "test:accounting-inv-audit": "tsx --test --test-concurrency=1 test/accounting-inventory-audit.test.ts",
+    "test:accounting-mfg": "tsx --test --test-concurrency=1 test/accounting-manufacturing.test.ts"
   },
   "dependencies": {
     "@m5azen/shared": "*",

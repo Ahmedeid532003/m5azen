@@ -13,6 +13,10 @@ apps/api/prisma/*.db
 apps/api/prisma/*.db-journal
 apps/api/prisma/prisma
 apps/api/backups
+apps/api/desktop-releases/*
+!apps/api/desktop-releases/.gitkeep
+!apps/api/desktop-releases/README.md
+apps/api/prisma/test-business.db
 apps/desktop/src-tauri/target
 uploads
 backups
@@ -23,3 +27,14 @@ coverage
 
 .vercel
 .env*
+
+tests/e2e/server.log
+apps/api/prisma/pytest-e2e.db*
+__pycache__/
+
+# ????? ?????/?????
+/auth
+/auth-wal
+/db
+/db-wal
+tmp-menu-preview.*

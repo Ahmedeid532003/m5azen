@@ -35,13 +35,9 @@ enum CashDirection {
   OUT
 }
 
-enum PaymentMethod {
-  CASH
-  BANK_TRANSFER
+enum PayMethodKind {
+  IMMEDIATE
   CHECK
-  CARD
-  INSTAPAY
-  OTHER
 }
 
 enum PriceList {
@@ -79,14 +75,6 @@ enum DocStatus {
   CANCELLED
 }
 
-enum AccountType {
-  ASSET
-  LIABILITY
-  EQUITY
-  REVENUE
-  EXPENSE
-}
-
 enum StockMovementType {
   PURCHASE
   SALE
@@ -95,14 +83,45 @@ enum StockMovementType {
   TRANSFER_IN
   TRANSFER_OUT
   ADJUSTMENT
+  /// صرف مواد خام لأمر إنتاج
+  MFG_ISSUE
+  /// استلام منتج تام من أمر إنتاج
+  MFG_RECEIPT
+}
+
+enum ProductionOrderStatus {
+  DRAFT
+  RELEASED
+  IN_PROGRESS
+  COMPLETED
+  CLOSED
+  CANCELLED
+}
+
+enum MfgWasteKind {
+  NORMAL
+  ABNORMAL
+  DEFECTIVE
+  RECOVERABLE_SCRAP
+}
+
+/// مصدر تكلفة العمالة/الأوفرهيد على أمر الإنتاج
+enum MfgCostSource {
+  /// مدين WIP / دائن مستحقات (لم تُصرف بعد)
+  ACCRUED
+  /// رسملة من مصروف مرحّل مسبقًا (مدين WIP / دائن حساب المصروف)
+  RECLASS_EXPENSE
+  /// مدين WIP / دائن حساب دليل يحدّده المستخدم
+  LINKED_ACCOUNT
 }
 
 model User {
-  id           String   @id @default(cuid())
-  username     String   @unique
+  id           String    @id @default(cuid())
+  username     String    @unique
   passwordHash String
   fullName     String
-  role         Role     @default(SALES)
+  role         Role      @default(SALES)
+  permissions  String?
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
@@ -113,8 +132,13 @@ model User {
   purchaseInvoices PurchaseInvoice[] @relation("PurchaseCreatedBy")
   shifts           CashierShift[]
   warehouseLinks   UserWarehouse[]
+  periodsClosed    FiscalPeriod[]    @relation("PeriodClosedBy")
+  periodLogs       FiscalPeriodLog[] @relation("PeriodLogUser")
   orgNodeId        String?
   orgNode          OrgNode?          @relation(fields: [orgNodeId], references: [id], onDelete: SetNull)
+  employee         Employee?
+  journalEntries   JournalEntry[]    @relation("JournalCreatedBy")
+  accountingAudits AccountingAuditLog[] @relation("AccountingAuditUser")
 }
 
 model Warehouse {
@@ -127,18 +151,28 @@ model Warehouse {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  stockBalances    StockBalance[]
-  stockMovements   StockMovement[]
-  salesInvoices    SalesInvoice[]
-  purchaseInvoices PurchaseInvoice[]
-  salesReturns     SalesReturn[]
-  purchaseReturns  PurchaseReturn[]
-  transfersFrom    StockTransfer[] @relation("TransferFrom")
-  transfersTo      StockTransfer[] @relation("TransferTo")
-  locations        WarehouseLocation[]
-  productLocations ProductLocation[]
-  userLinks        UserWarehouse[]
-  documents        TradeDocument[]
+  stockBalances          StockBalance[]
+  stockMovements         StockMovement[]
+  salesInvoices          SalesInvoice[]
+  purchaseInvoices       PurchaseInvoice[]
+  salesReturns           SalesReturn[]
+  purchaseReturns        PurchaseReturn[]
+  replacementReturns     SalesReturn[]       @relation("ReturnReplacementWarehouse")
+  oldBatteriesStocked    OldBattery[]        @relation("OldBatteryStockWarehouse")
+  oldBatteryReplacements OldBattery[]        @relation("OldBatteryReplacementWarehouse")
+  oldBatteryLoaners      OldBattery[]        @relation("OldBatteryLoanerWarehouse")
+  transfersFrom          StockTransfer[]     @relation("TransferFrom")
+  transfersTo            StockTransfer[]     @relation("TransferTo")
+  locations              WarehouseLocation[]
+  productLocations       ProductLocation[]
+  productWarehouses      ProductWarehouse[]
+  customerWarehouses     CustomerWarehouse[]
+  supplierWarehouses     SupplierWarehouse[]
+  userLinks              UserWarehouse[]
+  documents              TradeDocument[]
+  productionOrdersMaterial ProductionOrder[] @relation("ProductionMaterialWarehouse")
+  productionOrdersOutput   ProductionOrder[] @relation("ProductionOutputWarehouse")
+  productionWastes         ProductionWaste[]
 }
 
 /// حقول اختيارية عامة على الأصناف (ماركة، لون…) — الصنف اللي مش محتاجها يسيبها فاضية
@@ -156,37 +190,65 @@ model ProductCustomField {
 }
 
 model Product {
-  id          String   @id @default(cuid())
-  sku         String   @unique
-  name        String
-  unit        String   @default("قطعة")
-  costPrice   Float    @default(0)
-  salePrice   Float    @default(0)
+  id             String   @id @default(cuid())
+  sku            String   @unique
+  name           String
+  unit           String   @default("قطعة")
+  costPrice      Float    @default(0)
+  salePrice      Float    @default(0)
   minStock       Float    @default(0)
   description    String?
   barcode        String?  @unique
   brand          String?
+  /// مقاس البطارية (مثل 55 أمبير / 70 أمبير)
+  batterySize    String?
   categoryId     String?
   wholesalePrice Float    @default(0)
   packUnit       String?
   packSize       Float    @default(1)
   imageFile      String?
   isActive       Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  category            Category?          @relation(fields: [categoryId], references: [id])
-  fieldValues         ProductFieldValue[]
-  customerPrices      CustomerPrice[]
-  locations           ProductLocation[]
-  documentLines       TradeDocumentLine[]
-  stockBalances       StockBalance[]
-  stockMovements      StockMovement[]
-  salesLines          SalesInvoiceLine[]
-  purchaseLines       PurchaseInvoiceLine[]
-  salesReturnLines    SalesReturnLine[]
-  purchaseReturnLines PurchaseReturnLine[]
-  transferLines       StockTransferLine[]
+  category               Category?             @relation(fields: [categoryId], references: [id])
+  fieldValues            ProductFieldValue[]
+  customerPrices         CustomerPrice[]
+  locations              ProductLocation[]
+  warehouses             ProductWarehouse[]
+  documentLines          TradeDocumentLine[]
+  stockBalances          StockBalance[]
+  stockMovements         StockMovement[]
+  salesLines             SalesInvoiceLine[]
+  purchaseLines          PurchaseInvoiceLine[]
+  salesReturnLines       SalesReturnLine[]
+  purchaseReturnLines    PurchaseReturnLine[]
+  transferLines          StockTransferLine[]
+  replacementReturns     SalesReturn[]         @relation("ReturnReplacementProduct")
+  oldBatteries           OldBattery[]          @relation("OldBatteryProduct")
+  oldBatteriesStocked    OldBattery[]          @relation("OldBatteryStockProduct")
+  oldBatteryReplacements OldBattery[]          @relation("OldBatteryReplacementProduct")
+  oldBatteryLoaners      OldBattery[]          @relation("OldBatteryLoanerProduct")
+  bomAsFinished          Bom?
+  bomComponentLines      BomLine[]
+  productionOrders       ProductionOrder[]
+  productionIssueLines   ProductionIssueLine[]
+  productionReceipts     ProductionReceipt[]
+  productionBomSnapshotLines ProductionBomSnapshotLine[]
+  productionWastes       ProductionWaste[]
+}
+
+/// أصناف مربوطة بمخزن معيّن. لو الصنف مفيهوش صفوف هنا يبقى متاح لكل المخازن.
+model ProductWarehouse {
+  id          String @id @default(cuid())
+  productId   String
+  warehouseId String
+
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, warehouseId])
+  @@index([warehouseId])
 }
 
 model ProductFieldValue {
@@ -229,12 +291,12 @@ model StockMovement {
 }
 
 model StockTransfer {
-  id             String   @id @default(cuid())
-  number         String   @unique
+  id              String   @id @default(cuid())
+  number          String   @unique
   fromWarehouseId String
   toWarehouseId   String
-  note           String?
-  createdAt      DateTime @default(now())
+  note            String?
+  createdAt       DateTime @default(now())
 
   fromWarehouse Warehouse           @relation("TransferFrom", fields: [fromWarehouseId], references: [id])
   toWarehouse   Warehouse           @relation("TransferTo", fields: [toWarehouseId], references: [id])
@@ -268,41 +330,76 @@ model Supplier {
   purchaseReturns  PurchaseReturn[]
   payments         Payment[]
   checks           BankCheck[]
-  documents        TradeDocument[] @relation("DocSupplier")
+  documents        TradeDocument[]     @relation("DocSupplier")
+  warehouses       SupplierWarehouse[]
+  scrapSales       ScrapSale[]
+  oldBatteries     OldBattery[]
+  journalLines     JournalLine[]
+  openingBalances  AccountOpeningBalance[]
 }
 
 model Customer {
-  id             String   @id @default(cuid())
-  code           String   @unique
+  id             String          @id @default(cuid())
+  code           String          @unique
   name           String
   phone          String?
   email          String?
   address        String?
-  balance        Float     @default(0)
-  creditLimit    Float     @default(0)
-  priceList      PriceList @default(RETAIL)
+  balance        Float           @default(0)
+  creditLimit    Float           @default(0)
+  priceList      PriceList       @default(RETAIL)
   notes          String?
   checks         BankCheck[]
   customerPrices CustomerPrice[]
   documents      TradeDocument[] @relation("DocCustomer")
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
-  salesInvoices SalesInvoice[]
-  salesReturns  SalesReturn[]
-  receipts      Receipt[]
+  salesInvoices   SalesInvoice[]
+  salesReturns    SalesReturn[]
+  receipts        Receipt[]
+  warehouses      CustomerWarehouse[]
+  oldBatteries    OldBattery[]
+  journalLines    JournalLine[]
+  openingBalances AccountOpeningBalance[]
+}
+
+/// عملاء مربوطين بمخزن. من غير صفوف = ظاهر لكل المخازن.
+model CustomerWarehouse {
+  id          String @id @default(cuid())
+  customerId  String
+  warehouseId String
+
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, warehouseId])
+  @@index([warehouseId])
+}
+
+/// موردين مربوطين بمخزن. من غير صفوف = ظاهر لكل المخازن.
+model SupplierWarehouse {
+  id          String @id @default(cuid())
+  supplierId  String
+  warehouseId String
+
+  supplier  Supplier  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, warehouseId])
+  @@index([warehouseId])
 }
 
 model CashAccount {
-  id        String   @id @default(cuid())
-  code      String   @unique
-  name      String
-  accountType String @default("CASH")
-  balance   Float    @default(0)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  accountType String   @default("CASH")
+  balance     Float    @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   transactions CashTransaction[]
   payments     Payment[]
@@ -310,6 +407,23 @@ model CashAccount {
   shifts       CashierShift[]
   expenses     Expense[]
   checks       BankCheck[]
+  payMethod    PayMethod?
+  salesReturns SalesReturn[]
+  scrapSales   ScrapSale[]
+  glAccount    Account?
+}
+
+model PayMethod {
+  id            String        @id @default(cuid())
+  code          String        @unique
+  name          String
+  kind          PayMethodKind @default(IMMEDIATE)
+  isActive      Boolean       @default(true)
+  sortOrder     Int           @default(0)
+  cashAccountId String?       @unique
+  createdAt     DateTime      @default(now())
+
+  cashAccount CashAccount? @relation(fields: [cashAccountId], references: [id])
 }
 
 model CashTransaction {
@@ -318,7 +432,7 @@ model CashTransaction {
   direction     CashDirection
   amount        Float
   description   String
-  paymentMethod PaymentMethod @default(CASH)
+  paymentMethod String        @default("")
   reference     String?
   createdById   String?
   createdAt     DateTime      @default(now())
@@ -339,21 +453,34 @@ model SalesInvoice {
   tax           Float         @default(0)
   total         Float         @default(0)
   paidAmount    Float         @default(0)
-  paymentMethod PaymentMethod @default(CASH)
+  paymentMethod String        @default("")
   taxRate       Float         @default(0)
+  /// بطارية خردة مع الفاتورة (وزن × سعر الكيلو يُضاف للإجمالي)
+  hasScrap      Boolean       @default(false)
+  scrapKg       Float         @default(0)
+  scrapPieces   Float         @default(0)
+  scrapPriceKg  Float         @default(0)
+  scrapAmount   Float         @default(0)
+  /// SCRAP خردة عادية · WARRANTY_SWAP زبون ضمان دفع فرق وخد جديدة
+  scrapKind     String        @default("SCRAP")
   shiftId       String?
   notes         String?
   createdById   String?
+  /// Monotonic epoch advanced on accepted FIFO cost publish
+  cogsEpoch     Int           @default(0)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
-  customer  Customer           @relation(fields: [customerId], references: [id])
-  shift     CashierShift?      @relation(fields: [shiftId], references: [id])
-  warehouse Warehouse          @relation(fields: [warehouseId], references: [id])
-  createdBy User?              @relation("SalesCreatedBy", fields: [createdById], references: [id])
-  lines     SalesInvoiceLine[]
-  receipts  Receipt[]
-  returns   SalesReturn[]
+  customer     Customer           @relation(fields: [customerId], references: [id])
+  shift        CashierShift?      @relation(fields: [shiftId], references: [id])
+  warehouse    Warehouse          @relation(fields: [warehouseId], references: [id])
+  createdBy    User?              @relation("SalesCreatedBy", fields: [createdById], references: [id])
+  lines        SalesInvoiceLine[]
+  receipts     Receipt[]
+  returns      SalesReturn[]
+  oldBatteries OldBattery[]
+  cogsDirty    AccountingCogsDirty?
+  cogsLock     AccountingCogsLock?
 
   @@index([invoiceDate])
   @@index([status])
@@ -386,7 +513,9 @@ model PurchaseInvoice {
   tax           Float         @default(0)
   total         Float         @default(0)
   paidAmount    Float         @default(0)
-  paymentMethod PaymentMethod @default(CASH)
+  paymentMethod String        @default("")
+  /// قيمة خردة مبيعة لنفس المورد ومخصومة من الفاتورة (الإجمالي بعد خصمها)
+  scrapAmount   Float         @default(0)
   notes         String?
   createdById   String?
   createdAt     DateTime      @default(now())
@@ -398,6 +527,7 @@ model PurchaseInvoice {
   lines     PurchaseInvoiceLine[]
   payments  Payment[]
   returns   PurchaseReturn[]
+  scrapSale ScrapSale?
 
   @@index([invoiceDate])
   @@index([status])
@@ -421,20 +551,37 @@ model PurchaseInvoiceLine {
 }
 
 model SalesReturn {
-  id              String   @id @default(cuid())
-  number          String   @unique
-  salesInvoiceId  String?
-  customerId      String
-  warehouseId     String
-  returnDate      DateTime @default(now())
-  total           Float    @default(0)
-  notes           String?
-  createdAt       DateTime @default(now())
+  id                     String   @id @default(cuid())
+  number                 String   @unique
+  salesInvoiceId         String?
+  customerId             String?
+  /// اسم عميل اختياري (نص حر)
+  customerName           String?
+  warehouseId            String
+  returnDate             DateTime @default(now())
+  total                  Float    @default(0)
+  notes                  String?
+  /// خردة بالوزن/القطع (ينفع بدون صنف)
+  scrapKg                Float    @default(0)
+  scrapPieces            Float    @default(0)
+  /// استهلاك فلوس اختياري → حركة إيراد على الخزنة
+  consumptionAmount      Float    @default(0)
+  cashAccountId          String?
+  /// استبدال ببطارية جديدة من مخزن آخر
+  giveReplacement        Boolean  @default(false)
+  replacementProductId   String?
+  replacementWarehouseId String?
+  replacementQty         Float    @default(0)
+  createdAt              DateTime @default(now())
 
-  salesInvoice SalesInvoice?     @relation(fields: [salesInvoiceId], references: [id])
-  customer     Customer          @relation(fields: [customerId], references: [id])
-  warehouse    Warehouse         @relation(fields: [warehouseId], references: [id])
-  lines        SalesReturnLine[]
+  salesInvoice         SalesInvoice?     @relation(fields: [salesInvoiceId], references: [id])
+  customer             Customer?         @relation(fields: [customerId], references: [id])
+  warehouse            Warehouse         @relation(fields: [warehouseId], references: [id])
+  cashAccount          CashAccount?      @relation(fields: [cashAccountId], references: [id])
+  replacementProduct   Product?          @relation("ReturnReplacementProduct", fields: [replacementProductId], references: [id])
+  replacementWarehouse Warehouse?        @relation("ReturnReplacementWarehouse", fields: [replacementWarehouseId], references: [id])
+  lines                SalesReturnLine[]
+  oldBatteries         OldBattery[]
 }
 
 model SalesReturnLine {
@@ -443,6 +590,8 @@ model SalesReturnLine {
   productId String
   quantity  Float
   unitPrice Float
+  /// تكلفة سطر البيع الأصلي. فاضي للمرتجع غير المربوط بفاتورة.
+  unitCost  Float?
   total     Float
 
   salesReturn SalesReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
@@ -450,15 +599,20 @@ model SalesReturnLine {
 }
 
 model PurchaseReturn {
-  id                 String   @id @default(cuid())
-  number             String   @unique
-  purchaseInvoiceId  String?
-  supplierId         String
-  warehouseId        String
-  returnDate         DateTime @default(now())
-  total              Float    @default(0)
-  notes              String?
-  createdAt          DateTime @default(now())
+  id                String   @id @default(cuid())
+  number            String   @unique
+  purchaseInvoiceId String?
+  supplierId        String
+  warehouseId       String
+  returnDate        DateTime @default(now())
+  total             Float    @default(0)
+  /// استهلاك بندفعه للمورد على المرتجع: BALANCE على حسابه · CASH دفع فوري
+  consumptionFee    Float    @default(0)
+  feeSettlement     String?
+  feeMethodId       String?
+  feeCashAccountId  String?
+  notes             String?
+  createdAt         DateTime @default(now())
 
   purchaseInvoice PurchaseInvoice?     @relation(fields: [purchaseInvoiceId], references: [id])
   supplier        Supplier             @relation(fields: [supplierId], references: [id])
@@ -467,51 +621,149 @@ model PurchaseReturn {
 }
 
 model PurchaseReturnLine {
-  id        String @id @default(cuid())
-  returnId  String
-  productId String
-  quantity  Float
-  unitCost  Float
-  total     Float
+  id           String @id @default(cuid())
+  returnId     String
+  productId    String
+  quantity     Float
+  unitCost     Float
+  total        Float
+  /// كمية تم استلامها تاني بعد المرتجع في مخزن جديد
+  restockedQty Float  @default(0)
 
   purchaseReturn PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
   product        Product        @relation(fields: [productId], references: [id])
 }
 
-model Payment {
-  id                 String        @id @default(cuid())
-  number             String        @unique
-  supplierId         String
-  cashAccountId      String
-  purchaseInvoiceId  String?
-  amount             Float
-  paymentMethod      PaymentMethod @default(CASH)
-  referenceNo        String?
-  note               String?
-  paidAt             DateTime      @default(now())
-  createdAt          DateTime      @default(now())
+/// بطارية قديمة دخلت المحل (خردة من فاتورة بيع / ضمان زبون / يدوي).
+/// بتتفرز بالليل: خردة · مستعمل · سيرفس · مرتجع ضمان للمورد
+model OldBattery {
+  id                     String    @id @default(cuid())
+  number                 String    @unique
+  source                 String
+  ownership              String    @default("SHOP")
+  productId              String?
+  label                  String?
+  salesInvoiceId         String?
+  salesReturnId          String?
+  customerId             String?
+  customerName           String?
+  customerPhone          String?
+  intakeValue            Float     @default(0)
+  receivedAt             DateTime  @default(now())
+  productionDate         DateTime?
+  ageBand                String?
+  condition              String?
+  decision               String    @default("PENDING")
+  sortedAt               DateTime?
+  stockProductId         String?
+  stockWarehouseId       String?
+  weightKg               Float?
+  scrapSaleId            String?
+  supplierId             String?
+  claimStatus            String?
+  sentAt                 DateTime?
+  receiverName           String?
+  replacementAt          DateTime?
+  replacementProductId   String?
+  replacementWarehouseId String?
+  /// بطارية سيرفس/مستعمل اتسلّمت للزبون مؤقتًا لحد ما ياخد البديل من المورد
+  loanerProductId        String?
+  loanerWarehouseId      String?
+  loanerUnitCost         Float?
+  loanerIssuedAt         DateTime?
+  loanerReturnedAt       DateTime?
+  consumptionFee         Float     @default(0)
+  feeSettlement          String?
+  feeMethodId            String?
+  feeCashAccountId       String?
+  deliveredAt            DateTime?
+  notes                  String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  product              Product?      @relation("OldBatteryProduct", fields: [productId], references: [id], onDelete: SetNull)
+  stockProduct         Product?      @relation("OldBatteryStockProduct", fields: [stockProductId], references: [id], onDelete: SetNull)
+  replacementProduct   Product?      @relation("OldBatteryReplacementProduct", fields: [replacementProductId], references: [id], onDelete: SetNull)
+  loanerProduct        Product?      @relation("OldBatteryLoanerProduct", fields: [loanerProductId], references: [id], onDelete: SetNull)
+  stockWarehouse       Warehouse?    @relation("OldBatteryStockWarehouse", fields: [stockWarehouseId], references: [id], onDelete: SetNull)
+  replacementWarehouse Warehouse?    @relation("OldBatteryReplacementWarehouse", fields: [replacementWarehouseId], references: [id], onDelete: SetNull)
+  loanerWarehouse      Warehouse?    @relation("OldBatteryLoanerWarehouse", fields: [loanerWarehouseId], references: [id], onDelete: SetNull)
+  salesInvoice         SalesInvoice? @relation(fields: [salesInvoiceId], references: [id], onDelete: SetNull)
+  salesReturn          SalesReturn?  @relation(fields: [salesReturnId], references: [id], onDelete: SetNull)
+  customer             Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplier             Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  scrapSale            ScrapSale?    @relation(fields: [scrapSaleId], references: [id], onDelete: SetNull)
+
+  @@index([decision])
+  @@index([claimStatus])
+  @@index([supplierId])
+  @@index([salesInvoiceId])
+  @@index([salesReturnId])
+}
+
+/// بيع خردة بالوزن لمورد. بمياه = خصم نسبة من الوزن.
+/// التسوية: INVOICE خصم من فاتورة شراء · CASH استلام فلوس · BALANCE خصم من حساب المورد
+model ScrapSale {
+  id                String   @id @default(cuid())
+  number            String   @unique
+  supplierId        String
+  saleDate          DateTime @default(now())
+  withWater         Boolean  @default(false)
+  waterPercent      Float    @default(15)
+  grossKg           Float
+  netKg             Float
+  priceKg           Float
+  amount            Float
+  settlement        String
+  purchaseInvoiceId String?  @unique
+  cashAccountId     String?
+  paymentMethod     String   @default("")
+  notes             String?
+  createdAt         DateTime @default(now())
 
   supplier        Supplier         @relation(fields: [supplierId], references: [id])
-  cashAccount     CashAccount      @relation(fields: [cashAccountId], references: [id])
+  purchaseInvoice PurchaseInvoice? @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
+  cashAccount     CashAccount?     @relation(fields: [cashAccountId], references: [id])
+  oldBatteries    OldBattery[]
+
+  @@index([supplierId])
+  @@index([saleDate])
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  number            String   @unique
+  supplierId        String
+  cashAccountId     String?
+  purchaseInvoiceId String?
+  amount            Float
+  paymentMethod     String   @default("")
+  referenceNo       String?
+  note              String?
+  paidAt            DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  supplier        Supplier         @relation(fields: [supplierId], references: [id])
+  cashAccount     CashAccount?     @relation(fields: [cashAccountId], references: [id])
   purchaseInvoice PurchaseInvoice? @relation(fields: [purchaseInvoiceId], references: [id])
 }
 
 model Receipt {
-  id              String        @id @default(cuid())
-  number          String        @unique
-  customerId      String
-  cashAccountId   String
-  salesInvoiceId  String?
-  amount          Float
-  paymentMethod   PaymentMethod @default(CASH)
-  referenceNo     String?
-  note            String?
-  shiftId         String?
-  receivedAt      DateTime      @default(now())
-  createdAt       DateTime      @default(now())
+  id             String   @id @default(cuid())
+  number         String   @unique
+  customerId     String
+  cashAccountId  String?
+  salesInvoiceId String?
+  amount         Float
+  paymentMethod  String   @default("")
+  referenceNo    String?
+  note           String?
+  shiftId        String?
+  receivedAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
 
   customer     Customer      @relation(fields: [customerId], references: [id])
-  cashAccount  CashAccount   @relation(fields: [cashAccountId], references: [id])
+  cashAccount  CashAccount?  @relation(fields: [cashAccountId], references: [id])
   salesInvoice SalesInvoice? @relation(fields: [salesInvoiceId], references: [id])
   shift        CashierShift? @relation(fields: [shiftId], references: [id])
 }
@@ -520,6 +772,44 @@ model Setting {
   id    String @id @default(cuid())
   key   String @unique
   value String
+}
+
+enum PeriodAction {
+  CLOSE
+  REOPEN
+}
+
+model FiscalPeriod {
+  id         String    @id @default(cuid())
+  year       Int
+  month      Int
+  closedAt   DateTime?
+  closedById String?
+  closedBy   User?     @relation("PeriodClosedBy", fields: [closedById], references: [id])
+
+  @@unique([year, month])
+}
+
+model FiscalPeriodLog {
+  id        String       @id @default(cuid())
+  year      Int
+  month     Int
+  action    PeriodAction
+  reason    String?
+  userId    String
+  user      User         @relation("PeriodLogUser", fields: [userId], references: [id])
+  createdAt DateTime     @default(now())
+
+  @@index([year, month])
+}
+
+model IdempotencyKey {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  scope      String
+  userId     String   @default("")
+  resourceId String   @default("")
+  createdAt  DateTime @default(now())
 }
 
 model Sequence {
@@ -594,11 +884,11 @@ model CashierShift {
   openedAt      DateTime    @default(now())
   closedAt      DateTime?
 
-  user      User            @relation(fields: [userId], references: [id])
-  account   CashAccount     @relation(fields: [cashAccountId], references: [id])
-  invoices  SalesInvoice[]
-  receipts  Receipt[]
-  expenses  Expense[]
+  user     User           @relation(fields: [userId], references: [id])
+  account  CashAccount    @relation(fields: [cashAccountId], references: [id])
+  invoices SalesInvoice[]
+  receipts Receipt[]
+  expenses Expense[]
 }
 
 model ExpenseCategory {
@@ -607,16 +897,42 @@ model ExpenseCategory {
   expenses Expense[]
 }
 
+/// سجل الأصول الثابتة — مجموع قيمها = رأس مال الشركة المسجّل
+model FixedAsset {
+  id                   String    @id @default(cuid())
+  name                 String
+  value                Float
+  acquiredAt           DateTime  @default(now())
+  notes                String?
+  isActive             Boolean   @default(true)
+  category             String?
+  usefulLifeMonths     Int?
+  residualValue        Float     @default(0)
+  depreciationMethod   String    @default("STRAIGHT_LINE")
+  accumulatedDepreciation Float  @default(0)
+  glAccountId          String?
+  accumDepAccountId    String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  glAccount       Account? @relation("FixedAssetGl", fields: [glAccountId], references: [id], onDelete: SetNull)
+  accumDepAccount Account? @relation("FixedAssetAccumDep", fields: [accumDepAccountId], references: [id], onDelete: SetNull)
+  depEntries      FixedAssetDepreciation[]
+
+  @@index([isActive])
+  @@index([acquiredAt])
+}
+
 model Expense {
-  id            String        @id @default(cuid())
+  id            String   @id @default(cuid())
   categoryId    String
   accountId     String
   shiftId       String?
   amount        Float
-  expenseDate   DateTime      @default(now())
-  paymentMethod PaymentMethod @default(CASH)
+  expenseDate   DateTime @default(now())
+  paymentMethod String   @default("")
   notes         String?
-  createdAt     DateTime      @default(now())
+  createdAt     DateTime @default(now())
 
   category ExpenseCategory @relation(fields: [categoryId], references: [id])
   account  CashAccount     @relation(fields: [accountId], references: [id])
@@ -624,19 +940,24 @@ model Expense {
 }
 
 model BankCheck {
-  id          String         @id @default(cuid())
-  direction   CheckDirection
-  checkNumber String
-  bankName    String
-  amount      Float
-  issueDate   DateTime       @default(now())
-  dueDate     DateTime
-  status      CheckStatus    @default(PENDING)
-  customerId  String?
-  supplierId  String?
-  accountId   String?
-  notes       String?
-  createdAt   DateTime       @default(now())
+  id                String         @id @default(cuid())
+  direction         CheckDirection
+  checkNumber       String
+  bankName          String
+  amount            Float
+  issueDate         DateTime       @default(now())
+  dueDate           DateTime
+  status            CheckStatus    @default(PENDING)
+  customerId        String?
+  supplierId        String?
+  accountId         String?
+  salesInvoiceId    String?
+  purchaseInvoiceId String?
+  methodId          String?
+  receiptId         String?
+  paymentId         String?
+  notes             String?
+  createdAt         DateTime       @default(now())
 
   customer Customer?    @relation(fields: [customerId], references: [id])
   supplier Supplier?    @relation(fields: [supplierId], references: [id])
@@ -678,36 +999,6 @@ model TradeDocumentLine {
   product  Product       @relation(fields: [productId], references: [id])
 }
 
-model LedgerAccount {
-  id       String      @id @default(cuid())
-  code     String      @unique
-  name     String
-  type     AccountType
-  isActive Boolean     @default(true)
-  lines    JournalLine[]
-}
-
-model JournalEntry {
-  id          String   @id @default(cuid())
-  number      String   @unique
-  entryDate   DateTime @default(now())
-  description String
-  createdAt   DateTime @default(now())
-  lines       JournalLine[]
-}
-
-model JournalLine {
-  id        String @id @default(cuid())
-  entryId   String
-  accountId String
-  debit     Float  @default(0)
-  credit    Float  @default(0)
-  note      String?
-
-  entry   JournalEntry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
-  account LedgerAccount @relation(fields: [accountId], references: [id])
-}
-
 model AuditLog {
   id        String   @id @default(cuid())
   userId    String?
@@ -745,17 +1036,17 @@ enum OrgKind {
 }
 
 model OrgNode {
-  id          String   @id @default(cuid())
-  kind        OrgKind
-  name        String
-  code        String?
-  subtitle    String?
-  levelMark   String?
-  parentId    String?
-  sortOrder   Int      @default(0)
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id        String   @id @default(cuid())
+  kind      OrgKind
+  name      String
+  code      String?
+  subtitle  String?
+  levelMark String?
+  parentId  String?
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   parent   OrgNode?  @relation("OrgParent", fields: [parentId], references: [id])
   children OrgNode[] @relation("OrgParent")
@@ -793,11 +1084,11 @@ enum TaskPriority {
 }
 
 model WorkTask {
-  id            String       @id @default(cuid())
+  id            String        @id @default(cuid())
   title         String
   description   String?
-  status        TaskStatus   @default(PENDING)
-  priority      TaskPriority @default(MEDIUM)
+  status        TaskStatus    @default(PENDING)
+  priority      TaskPriority  @default(MEDIUM)
   assigneeId    String?
   assigneeName  String?
   dueDate       DateTime?
@@ -806,8 +1097,8 @@ model WorkTask {
   entityLabel   String?
   createdById   String?
   createdByName String?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
   comments      TaskComment[]
 
   @@index([status])
@@ -875,23 +1166,941 @@ model FileBlob {
 }
 
 model AutomationRule {
-  id        String   @id @default(cuid())
+  id        String          @id @default(cuid())
   name      String
   trigger   String
   action    String
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  isActive  Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
   runs      AutomationRun[]
 }
 
 model AutomationRun {
-  id        String   @id @default(cuid())
+  id        String         @id @default(cuid())
   ruleId    String
-  dedupeKey String   @unique
+  dedupeKey String         @unique
   summary   String
-  createdAt DateTime @default(now())
+  createdAt DateTime       @default(now())
   rule      AutomationRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
 
   @@index([createdAt])
+}
+
+enum HrLeaveType {
+  ANNUAL
+  SICK
+  UNPAID
+  PERMISSION
+  OTHER
+}
+
+enum HrMovementKind {
+  ADVANCE
+  BONUS
+  DEDUCTION
+}
+
+enum HrRequestKind {
+  LEAVE
+  ADVANCE
+  PERMISSION
+}
+
+enum HrRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum HrAttendanceStatus {
+  PRESENT
+  ABSENT
+  LEAVE
+  HOLIDAY
+  WEEKEND
+}
+
+enum PayrollStatus {
+  DRAFT
+  POSTED
+  PAID
+}
+
+model Employee {
+  id                String    @id @default(cuid())
+  code              String    @unique
+  name              String
+  phone             String?
+  nationalId        String?
+  jobTitle          String?
+  department        String?
+  hireDate          DateTime?
+  basicSalary       Float     @default(0)
+  commissionPercent Float     @default(0)
+  userId            String?   @unique
+  bankAccount       String?
+  notes             String?
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user               User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  attendances        Attendance[]
+  missions           AttendanceMission[]
+  leaves             HrLeave[]
+  movements          HrMovement[]
+  requests           HrRequest[]
+  payrollLines       PayrollLine[]
+  commissionPayments HrCommissionPayment[]
+}
+
+model HrSettings {
+  id                  String @id @default("default")
+  workStart           String @default("09:00")
+  workEnd             String @default("17:00")
+  graceMinutes        Int    @default(15)
+  monthWorkDays       Int    @default(30)
+  weekendDays         String @default("[6]")
+  lateDeductPerMinute Float  @default(0)
+}
+
+model HrHoliday {
+  id     String   @id @default(cuid())
+  date   DateTime
+  name   String
+  yearly Boolean  @default(false)
+
+  @@index([date])
+}
+
+model Attendance {
+  id          String              @id @default(cuid())
+  employeeId  String
+  date        DateTime
+  checkIn     DateTime?
+  checkOut    DateTime?
+  status      HrAttendanceStatus  @default(PRESENT)
+  lateMinutes Int                 @default(0)
+  notes       String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+model AttendanceMission {
+  id         String    @id @default(cuid())
+  employeeId String
+  date       DateTime
+  leftAt     DateTime
+  returnedAt DateTime?
+  purpose    String
+  notes      String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, date])
+}
+
+model HrLeave {
+  id         String      @id @default(cuid())
+  employeeId String
+  type       HrLeaveType
+  fromDate   DateTime
+  toDate     DateTime
+  hours      Float       @default(0)
+  notes      String?
+  createdAt  DateTime    @default(now())
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, fromDate, toDate])
+}
+
+model HrMovement {
+  id           String         @id @default(cuid())
+  employeeId   String
+  kind         HrMovementKind
+  amount       Float
+  movementDate DateTime
+  notes        String?
+  payrollRunId String?
+  settled      Boolean        @default(false)
+  createdAt    DateTime       @default(now())
+
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  payrollRun PayrollRun? @relation(fields: [payrollRunId], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, movementDate])
+  @@index([settled])
+}
+
+model HrRequest {
+  id             String          @id @default(cuid())
+  employeeId     String
+  kind           HrRequestKind
+  status         HrRequestStatus @default(PENDING)
+  leaveType      HrLeaveType?
+  fromDate       DateTime?
+  toDate         DateTime?
+  hours          Float           @default(0)
+  amount         Float           @default(0)
+  reason         String?
+  notes          String?
+  requestedById  String?
+  deductHours    Float?
+  reviewedById   String?
+  reviewedByName String?
+  reviewedAt     DateTime?
+  rejectReason   String?
+  leaveId        String?
+  movementId     String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, status])
+  @@index([status, createdAt])
+}
+
+model PayrollRun {
+  id          String        @id @default(cuid())
+  fromDate    DateTime
+  toDate      DateTime
+  status      PayrollStatus @default(DRAFT)
+  methodId    String?
+  accountId   String?
+  notes       String?
+  postedAt    DateTime?
+  postedById  String?
+  /// Cumulative cash paid against this run (full payment only in v1)
+  paidAmount  Float         @default(0)
+  paidAt      DateTime?
+  paidById    String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  lines      PayrollLine[]
+  movements  HrMovement[]
+  commissions HrCommissionPayment[]
+
+  @@index([fromDate, toDate])
+  @@index([status])
+}
+
+model PayrollLine {
+  id              String @id @default(cuid())
+  payrollRunId    String
+  employeeId      String
+  basicSalary     Float  @default(0)
+  dailyRate       Float  @default(0)
+  presentDays     Float  @default(0)
+  paidLeaveDays   Float  @default(0)
+  permissionDays  Float  @default(0)
+  unpaidDays      Float  @default(0)
+  absentDays      Float  @default(0)
+  lateMinutes     Int    @default(0)
+  permissionHours Float  @default(0)
+  earned          Float  @default(0)
+  bonuses         Float  @default(0)
+  deductions      Float  @default(0)
+  advances        Float  @default(0)
+  latePenalty     Float  @default(0)
+  permissionDeduct Float @default(0)
+  absenceDeduct   Float  @default(0)
+  salaryNet       Float  @default(0)
+  commissionDue   Float  @default(0)
+  net             Float  @default(0)
+  detailJson      String?
+
+  payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  employee   Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([payrollRunId, employeeId])
+  @@index([employeeId])
+}
+
+model HrCommissionPayment {
+  id           String   @id @default(cuid())
+  employeeId   String
+  payrollRunId String?
+  fromDate     DateTime
+  toDate       DateTime
+  salesTotal   Float    @default(0)
+  percent      Float    @default(0)
+  amount       Float
+  notes        String?
+  paidAt       DateTime @default(now())
+
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  payrollRun PayrollRun? @relation(fields: [payrollRunId], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, fromDate, toDate])
+}
+
+// ─────────────────────────────────────────────
+// Accounting Foundation
+// ─────────────────────────────────────────────
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum AccountNormalBalance {
+  DEBIT
+  CREDIT
+}
+
+enum AccountSubledger {
+  NONE
+  AR
+  AP
+}
+
+enum JournalEntryStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+enum AccountingEvent {
+  SALE_CONFIRM
+  SALE_RECEIPT
+  SALE_COGS_ADJUST
+  PURCHASE_CONFIRM
+  PURCHASE_PAYMENT
+  EXPENSE_CREATE
+  SALE_RETURN
+  PURCHASE_RETURN
+  STOCK_ADJUSTMENT
+  STOCK_TRANSFER
+  /// حركة نقدية يدوية قبض (خزنة ← حساب مقابل من AccountMapping)
+  CASH_TXN_IN
+  /// حركة نقدية يدوية صرف
+  CASH_TXN_OUT
+  /// تحويل بين خزنتين/حسابين — قيد واحد متوازن
+  CASH_TRANSFER
+  /// استلام شيك عميل: شيكات تحت التحصيل ← ذمم (ليس نقدية بنك)
+  CHECK_RECEIVE_IN
+  /// إصدار شيك لمورد: ذمم ← شيكات صادرة
+  CHECK_ISSUE_OUT
+  CHECK_CLEAR_IN
+  CHECK_CLEAR_OUT
+  CHECK_BOUNCE_IN
+  CHECK_BOUNCE_OUT
+  PAYROLL_POST
+  PAYROLL_PAYMENT
+  SCRAP_SALE
+  OPENING_BALANCE
+  MANUAL
+  DEPRECIATION
+  MFG_MATERIAL_ISSUE
+  MFG_LABOR
+  MFG_OVERHEAD
+  MFG_FINISHED_GOODS
+  MFG_WASTE_ABNORMAL
+  /// خردة قابلة للاسترداد إلى مخزون
+  MFG_SCRAP_RECOVER
+  MFG_VARIANCE
+  /// @deprecated استخدم MFG_LABOR / MFG_OVERHEAD — مُبقى للتوافق
+  MFG_WIP
+}
+
+enum AccountingPartyType {
+  NONE
+  CUSTOMER
+  SUPPLIER
+}
+
+enum AccountingRole {
+  ACCOUNTS_RECEIVABLE
+  ACCOUNTS_PAYABLE
+  SALES_REVENUE
+  SALES_TAX_PAYABLE
+  SALES_DISCOUNT
+  PURCHASE_DISCOUNT
+  PURCHASE_TAX_RECEIVABLE
+  COGS
+  INVENTORY
+  CASH
+  BANK
+  UNDEPOSITED_CHECKS
+  CHECKS_PAYABLE
+  EXPENSE
+  PAYROLL_EXPENSE
+  COMMISSION_EXPENSE
+  SALARIES_PAYABLE
+  SCRAP_REVENUE
+  SCRAP_INVENTORY
+  INVENTORY_ADJUSTMENT
+  STOCK_TRANSFER_CLEARING
+  SALES_RETURN_CLEARING
+  PURCHASE_RETURN_CLEARING
+  FIXED_ASSET
+  ACCUMULATED_DEPRECIATION
+  DEPRECIATION_EXPENSE
+  OWNER_EQUITY
+  OPENING_EQUITY
+  RETAINED_EARNINGS
+  WIP
+  DIRECT_LABOR
+  MFG_OVERHEAD
+  MFG_VARIANCE
+  ABNORMAL_WASTE
+  OTHER
+}
+
+enum MappingSide {
+  DEBIT
+  CREDIT
+}
+
+enum AccountResolutionMode {
+  FIXED
+  CASH_ACCOUNT
+  PAY_METHOD
+}
+
+enum MappingAmountSource {
+  DOCUMENT_TOTAL
+  DOCUMENT_SUBTOTAL
+  DOCUMENT_DISCOUNT
+  DOCUMENT_NET
+  DOCUMENT_TAX
+  DOCUMENT_SCRAP
+  LINE_COGS_SUM
+  COGS_DELTA
+  TENDER_AMOUNT
+  OPENING_ROW
+  SCRAP_AMOUNT
+  STOCK_VALUE
+  FIXED_ASSET_VALUE
+  SALARY_AMOUNT
+  COMMISSION_AMOUNT
+  CONTEXT
+}
+
+enum OpeningBatchStatus {
+  DRAFT
+  APPLIED
+  REVERSED
+}
+
+enum AccountingPostQueueStatus {
+  PENDING
+  PROCESSING
+  POSTED
+  FAILED
+  CANCELLED
+}
+
+model Account {
+  id            String               @id @default(cuid())
+  code          String               @unique
+  name          String
+  type          AccountType
+  parentId      String?
+  isPostable    Boolean              @default(true)
+  isActive      Boolean              @default(true)
+  cashAccountId String?              @unique
+  normalBalance AccountNormalBalance @default(DEBIT)
+  subledger     AccountSubledger     @default(NONE)
+  sortOrder     Int                  @default(0)
+  costCenterId  String?
+  notes         String?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  parent   Account?  @relation("AccountTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Account[] @relation("AccountTree")
+
+  cashAccount CashAccount? @relation(fields: [cashAccountId], references: [id], onDelete: SetNull)
+  costCenter  CostCenter?  @relation(fields: [costCenterId], references: [id], onDelete: SetNull)
+
+  journalLines     JournalLine[]
+  mappingLines     AccountMappingLine[]
+  openingBalances  AccountOpeningBalance[]
+  fixedAssetsGl    FixedAsset[]            @relation("FixedAssetGl")
+  fixedAssetsAccum FixedAsset[]            @relation("FixedAssetAccumDep")
+  budgetLines      BudgetLine[]
+
+  @@index([type])
+  @@index([parentId])
+  @@index([isActive])
+  @@index([subledger])
+  @@index([costCenterId])
+}
+
+model CostCenter {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  parentId     String?
+  /** ميزانية مصروفات تقديرية للفترة (للمقارنة مع الفعلي) */
+  budgetAmount Float?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  parent   CostCenter?  @relation("CostCenterTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children CostCenter[] @relation("CostCenterTree")
+
+  accounts     Account[]
+  journalLines JournalLine[]
+  budgetLines  BudgetLine[]
+
+  @@index([parentId])
+  @@index([isActive])
+}
+
+/** بند ميزانية تقديرية (تخطيط) — يُقارن بالفعلي من القيود */
+model BudgetLine {
+  id                        String   @id @default(cuid())
+  fiscalYear                Int
+  fiscalMonth               Int? // null = سنوي / كل السنة
+  accountId                 String?
+  costCenterId              String?
+  amount                    Float
+  /** تنبيه عند وصول نسبة الصرف لهذه النسبة من الميزانية (مثلاً 90) */
+  alertThresholdPct         Float?   @default(90)
+  requireApprovalOverBudget Boolean  @default(false)
+  notes                     String?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  account    Account?    @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  costCenter CostCenter? @relation(fields: [costCenterId], references: [id], onDelete: Cascade)
+
+  @@index([fiscalYear, fiscalMonth])
+  @@index([accountId])
+  @@index([costCenterId])
+}
+
+model JournalEntry {
+  id              String             @id @default(cuid())
+  number          String             @unique
+  entryDate       DateTime
+  description     String             @default("")
+  status          JournalEntryStatus @default(DRAFT)
+  sourceType      AccountingEvent    @default(MANUAL)
+  sourceId        String?
+  fiscalYear      Int
+  fiscalMonth     Int
+  createdById     String?
+  reversesEntryId String?            @unique
+  postedAt        DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  createdBy     User?         @relation("JournalCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  reversesEntry JournalEntry? @relation("JournalReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversalEntry JournalEntry? @relation("JournalReversal")
+
+  lines           JournalLine[]
+  openingBatch    AccountOpeningBatch?  @relation("OpeningBatchEntry")
+  accountingQueue AccountingPostQueue?  @relation("QueuePostedEntry")
+
+  @@unique([sourceType, sourceId])
+  @@index([entryDate])
+  @@index([status])
+  @@index([fiscalYear, fiscalMonth])
+  @@index([sourceType, sourceId])
+}
+
+model JournalLine {
+  id           String              @id @default(cuid())
+  entryId      String
+  accountId    String
+  debit        Float               @default(0)
+  credit       Float               @default(0)
+  description  String?
+  partyType    AccountingPartyType @default(NONE)
+  customerId   String?
+  supplierId   String?
+  costCenterId String?
+  lineOrder    Int                 @default(0)
+  createdAt    DateTime            @default(now())
+
+  entry      JournalEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)
+  account    Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  customer   Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplier   Supplier?    @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  costCenter CostCenter?  @relation(fields: [costCenterId], references: [id], onDelete: SetNull)
+
+  @@index([entryId])
+  @@index([accountId])
+  @@index([customerId])
+  @@index([supplierId])
+  @@index([costCenterId])
+}
+
+model AccountMapping {
+  id        String          @id @default(cuid())
+  event     AccountingEvent @unique
+  isActive  Boolean         @default(true)
+  notes     String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  lines AccountMappingLine[]
+}
+
+model AccountMappingLine {
+  id             String                @id @default(cuid())
+  mappingId      String
+  role           AccountingRole
+  side           MappingSide
+  resolutionMode AccountResolutionMode @default(FIXED)
+  amountSource   MappingAmountSource
+  amountParam    Float?
+  accountId      String?
+  isRequired     Boolean               @default(true)
+  lineOrder      Int                   @default(0)
+  notes          String?
+
+  mapping AccountMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  account Account?       @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([mappingId, lineOrder])
+  @@index([mappingId])
+  @@index([accountId])
+  @@index([role])
+}
+
+model AccountOpeningBatch {
+  id             String             @id @default(cuid())
+  fiscalYear     Int
+  version        Int
+  status         OpeningBatchStatus @default(DRAFT)
+  journalEntryId String?            @unique
+  /// When APPLIED: set to String(fiscalYear) to enforce one active batch per year
+  appliedYearKey String?            @unique
+  notes          String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  journalEntry JournalEntry?           @relation("OpeningBatchEntry", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  lines        AccountOpeningBalance[]
+
+  @@unique([fiscalYear, version])
+  @@index([fiscalYear, status])
+}
+
+model AccountOpeningBalance {
+  id         String              @id @default(cuid())
+  batchId    String
+  accountId  String
+  debit      Float               @default(0)
+  credit     Float               @default(0)
+  partyType  AccountingPartyType @default(NONE)
+  customerId String?
+  supplierId String?
+  partyKey   String              @default("NONE")
+  notes      String?
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+
+  batch    AccountOpeningBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  account  Account             @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  customer Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  supplier Supplier?           @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, accountId, partyKey])
+  @@index([batchId])
+  @@index([accountId])
+}
+
+model AccountingPostQueue {
+  id             String                     @id @default(cuid())
+  event          AccountingEvent
+  sourceId       String
+  payload        String                     @default("{}")
+  status         AccountingPostQueueStatus  @default(PENDING)
+  attempts       Int                        @default(0)
+  lastError      String?
+  availableAt    DateTime                   @default(now())
+  lockedBy       String?
+  leaseExpiresAt DateTime?
+  claimVersion   Int                        @default(0)
+  postedEntryId  String?                    @unique
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  postedEntry JournalEntry? @relation("QueuePostedEntry", fields: [postedEntryId], references: [id], onDelete: Restrict)
+
+  @@unique([event, sourceId])
+  @@index([status, availableAt])
+  @@index([status, leaseExpiresAt])
+}
+
+model FifoReplayEpoch {
+  productId        String @id
+  nextSeq          Int    @default(0)
+  lastPublishedSeq Int    @default(0)
+}
+
+model AccountingCogsDirty {
+  invoiceId   String   @id
+  generation  Int
+  targetCents Int?
+  dirtyAt     DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([dirtyAt])
+}
+
+model AccountingCogsLock {
+  invoiceId      String    @id
+  lockVersion    Int       @default(0)
+  lockedBy       String?
+  leaseExpiresAt DateTime?
+  updatedAt      DateTime  @updatedAt
+
+  invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+model FixedAssetDepreciation {
+  id            String   @id @default(cuid())
+  fixedAssetId  String
+  periodYear    Int
+  periodMonth   Int
+  amount        Float
+  journalEntryId String?
+  createdAt     DateTime @default(now())
+
+  fixedAsset FixedAsset @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+
+  @@unique([fixedAssetId, periodYear, periodMonth])
+  @@index([fixedAssetId])
+}
+
+model AccountingAuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String
+  entityId   String
+  beforeJson String?
+  afterJson  String?
+  reason     String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation("AccountingAuditUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@index([userId])
+}
+
+/// قائمة مواد لمنتج تام (كمية مكوّن لكل وحدة منتجة)
+model Bom {
+  id               String   @id @default(cuid())
+  finishedProductId String  @unique
+  name             String?
+  isActive         Boolean  @default(true)
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  finishedProduct Product   @relation(fields: [finishedProductId], references: [id], onDelete: Restrict)
+  lines           BomLine[]
+  productionOrders ProductionOrder[]
+}
+
+model BomLine {
+  id              String @id @default(cuid())
+  bomId           String
+  componentProductId String
+  quantityPerUnit Float
+  scrapPercent    Float  @default(0)
+  sortOrder       Int    @default(0)
+
+  bom       Bom     @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  component Product @relation(fields: [componentProductId], references: [id], onDelete: Restrict)
+
+  @@unique([bomId, componentProductId])
+  @@index([componentProductId])
+}
+
+model ProductionOrder {
+  id                   String                @id @default(cuid())
+  number               String                @unique
+  status               ProductionOrderStatus @default(DRAFT)
+  bomId                String?
+  finishedProductId    String
+  plannedQty           Float
+  producedQty          Float                 @default(0)
+  acceptedQty          Float                 @default(0)
+  rejectedQty          Float                 @default(0)
+  materialWarehouseId  String
+  outputWarehouseId    String
+  materialsCost        Float                 @default(0)
+  laborCost            Float                 @default(0)
+  overheadCost         Float                 @default(0)
+  abnormalWasteCost    Float                 @default(0)
+  totalCost            Float                 @default(0)
+  unitCost             Float                 @default(0)
+  wipBalance           Float                 @default(0)
+  notes                String?
+  releasedAt           DateTime?
+  completedAt          DateTime?
+  closedAt             DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  bom               Bom?     @relation(fields: [bomId], references: [id], onDelete: SetNull)
+  finishedProduct   Product  @relation(fields: [finishedProductId], references: [id], onDelete: Restrict)
+  materialWarehouse Warehouse @relation("ProductionMaterialWarehouse", fields: [materialWarehouseId], references: [id])
+  outputWarehouse   Warehouse @relation("ProductionOutputWarehouse", fields: [outputWarehouseId], references: [id])
+  issues            ProductionMaterialIssue[]
+  laborEntries      ProductionLaborEntry[]
+  overheadEntries   ProductionOverheadEntry[]
+  wastes            ProductionWaste[]
+  receipts          ProductionReceipt[]
+  bomSnapshotLines  ProductionBomSnapshotLine[]
+
+  @@index([status])
+  @@index([finishedProductId])
+  @@index([createdAt])
+}
+
+/// لقطة BOM مثبتة عند Release — لا تتأثر بتعديل القائمة الحية
+model ProductionBomSnapshotLine {
+  id                 String @id @default(cuid())
+  productionOrderId  String
+  componentProductId String
+  quantityPerUnit    Float
+  scrapPercent       Float  @default(0)
+  sortOrder          Int    @default(0)
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  component       Product         @relation(fields: [componentProductId], references: [id], onDelete: Restrict)
+
+  @@unique([productionOrderId, componentProductId])
+  @@index([componentProductId])
+}
+
+model ProductionMaterialIssue {
+  id                String   @id @default(cuid())
+  productionOrderId String
+  number            String   @unique
+  issuedAt          DateTime @default(now())
+  totalCost         Float    @default(0)
+  /// صرف كامل من لقطة/قائمة BOM (يُمنع تكراره)
+  fromBom           Boolean  @default(false)
+  voidedAt          DateTime?
+  notes             String?
+  createdAt         DateTime @default(now())
+
+  productionOrder ProductionOrder       @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  lines           ProductionIssueLine[]
+
+  @@index([productionOrderId])
+}
+
+model ProductionIssueLine {
+  id          String @id @default(cuid())
+  issueId     String
+  productId   String
+  quantity    Float
+  unitCost    Float  @default(0)
+  totalCost   Float  @default(0)
+  /// JSON مختصر لتخصيصات FIFO (طبقة/كمية/تكلفة)
+  fifoJson    String?
+  movementId  String?
+
+  issue   ProductionMaterialIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  product Product                 @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([productId])
+}
+
+model ProductionLaborEntry {
+  id                String        @id @default(cuid())
+  productionOrderId String
+  description       String
+  hours             Float         @default(0)
+  rate              Float         @default(0)
+  amount            Float
+  sourceKind        MfgCostSource @default(ACCRUED)
+  /// حساب المصدر عند LINKED_ACCOUNT أو تجاوز RECLASS
+  sourceAccountId   String?
+  entryDate         DateTime      @default(now())
+  voidedAt          DateTime?
+  createdAt         DateTime      @default(now())
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+
+  @@index([productionOrderId])
+}
+
+model ProductionOverheadEntry {
+  id                String        @id @default(cuid())
+  productionOrderId String
+  description       String
+  basis             String        @default("MANUAL")
+  amount            Float
+  sourceKind        MfgCostSource @default(ACCRUED)
+  sourceAccountId   String?
+  entryDate         DateTime      @default(now())
+  voidedAt          DateTime?
+  createdAt         DateTime      @default(now())
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+
+  @@index([productionOrderId])
+}
+
+model ProductionWaste {
+  id                String       @id @default(cuid())
+  productionOrderId String
+  kind              MfgWasteKind
+  quantity          Float        @default(0)
+  amount            Float        @default(0)
+  /// لصنف الخردة عند RECOVERABLE_SCRAP
+  productId         String?
+  warehouseId       String?
+  movementId        String?
+  reason            String?
+  voidedAt          DateTime?
+  createdAt         DateTime     @default(now())
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  product         Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  warehouse       Warehouse?      @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+
+  @@index([productionOrderId])
+}
+
+model ProductionReceipt {
+  id                String   @id @default(cuid())
+  productionOrderId String
+  number            String   @unique
+  productId         String
+  acceptedQty       Float
+  rejectedQty       Float    @default(0)
+  /// تكلفة الكمية المرفوضة المحمّلة كفاقد/تالف
+  rejectedCost      Float    @default(0)
+  unitCost          Float    @default(0)
+  totalCost         Float    @default(0)
+  movementId        String?
+  voidedAt          DateTime?
+  receivedAt        DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([productionOrderId])
+  @@index([productId])
 }

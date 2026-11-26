@@ -1,10 +1,18 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { CheckDirection, CheckStatus, PaymentMethod, ShiftStatus } from '@prisma/client';
+import { AccountingEvent, CheckDirection, CheckStatus, PayMethodKind, ShiftStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertPeriodsOpen } from '../settings/period-lock';
+import { pageResult, readPage } from '../common/paging';
+import { PostingService } from '../accounting/posting.service';
+import { QueueService } from '../accounting/queue.service';
 
 @Injectable()
 export class FinanceService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private posting: PostingService,
+    private accountingQueue: QueueService,
+  ) {}
 
   async openShift(data: { userId: string; cashAccountId: string; openingCash: number; notes?: string }) {
     const existing = await this.prisma.cashierShift.findFirst({
@@ -41,8 +49,8 @@ export class FinanceService {
     const shift = await this.prisma.cashierShift.findUnique({ where: { id } });
     if (!shift || shift.status !== ShiftStatus.OPEN) throw new BadRequestException('الوردية مش مفتوحة');
     const [receipts, expenses] = await Promise.all([
-      this.prisma.receipt.findMany({ where: { shiftId: id, paymentMethod: PaymentMethod.CASH } }),
-      this.prisma.expense.findMany({ where: { shiftId: id, paymentMethod: PaymentMethod.CASH } }),
+      this.prisma.receipt.findMany({ where: { shiftId: id, cashAccountId: shift.cashAccountId } }),
+      this.prisma.expense.findMany({ where: { shiftId: id, accountId: shift.cashAccountId } }),
     ]);
     const cashIn = receipts.reduce((s, r) => s + r.amount, 0);
     const cashOut = expenses.reduce((s, e) => s + e.amount, 0);
@@ -70,63 +78,128 @@ export class FinanceService {
     return this.prisma.expenseCategory.create({ data: { name: name.trim() } });
   }
 
-  listExpenses() {
-    return this.prisma.expense.findMany({
-      include: { category: true, account: true },
-      orderBy: { expenseDate: 'desc' },
+  async listExpenses(query?: { page?: string; pageSize?: string }) {
+    const page = readPage(query);
+    if (!page) {
+      return this.prisma.expense.findMany({ include: { category: true, account: true }, orderBy: { expenseDate: 'desc' } });
+    }
+    const monthKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    const [total, items, all] = await Promise.all([
+      this.prisma.expense.count(),
+      this.prisma.expense.findMany({ include: { category: true, account: true }, orderBy: { expenseDate: 'desc' }, skip: page.skip, take: page.take }),
+      this.prisma.expense.findMany({ select: { amount: true, expenseDate: true, category: { select: { name: true } } } }),
+    ]);
+    const byCategory = new Map<string, number>();
+    let totalAmount = 0;
+    let monthAmount = 0;
+    for (const row of all) {
+      totalAmount += row.amount;
+      const key = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' }).format(row.expenseDate).slice(0, 7);
+      if (key === monthKey) monthAmount += row.amount;
+      byCategory.set(row.category.name, (byCategory.get(row.category.name) || 0) + row.amount);
+    }
+    return pageResult(items, total, page, {
+      summary: {
+        totalAmount,
+        monthAmount,
+        byCategory: [...byCategory.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value).slice(0, 8),
+      },
     });
   }
 
   async createExpense(data: {
     categoryId: string;
-    accountId: string;
+    accountId?: string;
+    methodId?: string;
     amount: number;
     expenseDate?: string;
-    paymentMethod?: PaymentMethod;
+    paymentMethod?: string;
     notes?: string;
     shiftId?: string | null;
   }) {
     if (data.amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
-    const account = await this.prisma.cashAccount.findUnique({ where: { id: data.accountId } });
-    if (!account) throw new NotFoundException('حساب الخزنة غير موجود');
+    await assertPeriodsOpen(this.prisma, data.expenseDate || new Date());
+    let accountId = data.accountId || '';
+    let paymentMethod = data.methodId || data.paymentMethod || '';
+    if (data.methodId) {
+      const method = await this.prisma.payMethod.findUnique({ where: { id: data.methodId } });
+      if (!method || method.kind !== PayMethodKind.IMMEDIATE || !method.cashAccountId) {
+        throw new BadRequestException('المصروف يخصم من طريقة دفع فورية');
+      }
+      accountId = method.cashAccountId;
+      paymentMethod = method.id;
+    }
+    const account = await this.prisma.cashAccount.findUnique({ where: { id: accountId } });
+    if (!account) throw new NotFoundException('حساب طريقة الدفع غير موجود');
     return this.prisma.$transaction(async (tx) => {
       await tx.cashAccount.update({
-        where: { id: data.accountId },
+        where: { id: accountId },
         data: { balance: { decrement: data.amount } },
       });
       const category = await tx.expenseCategory.findUnique({ where: { id: data.categoryId } });
       await tx.cashTransaction.create({
         data: {
-          accountId: data.accountId,
+          accountId,
           direction: 'OUT',
           amount: data.amount,
           description: `مصروف${category ? `: ${category.name}` : ''}${data.notes ? ` - ${data.notes}` : ''}`,
-          paymentMethod: data.paymentMethod || PaymentMethod.CASH,
+          paymentMethod,
         },
       });
       return tx.expense.create({
         data: {
           categoryId: data.categoryId,
-          accountId: data.accountId,
+          accountId,
           amount: data.amount,
           expenseDate: data.expenseDate ? new Date(data.expenseDate) : new Date(),
-          paymentMethod: data.paymentMethod || PaymentMethod.CASH,
+          paymentMethod,
           notes: data.notes,
           shiftId: data.shiftId || null,
         },
         include: { category: true, account: true },
       });
+    }).then(async (expense) => {
+      try {
+        await this.posting.postExpense(expense.id);
+      } catch (error) {
+        console.error('Accounting expense post failed', error);
+        try {
+          await this.accountingQueue.enqueue(AccountingEvent.EXPENSE_CREATE, expense.id);
+        } catch (queueError) {
+          console.error('Accounting expense enqueue failed', queueError);
+        }
+      }
+      return expense;
     });
   }
 
-  listChecks() {
-    return this.prisma.bankCheck.findMany({
-      include: { customer: true, supplier: true, account: true },
-      orderBy: { dueDate: 'asc' },
+  async listChecks(query?: { page?: string; pageSize?: string; status?: string; direction?: string }) {
+    const page = readPage(query);
+    const where = {
+      ...(query?.status ? { status: query.status as never } : {}),
+      ...(query?.direction ? { direction: query.direction as never } : {}),
+    };
+    if (!page) {
+      return this.prisma.bankCheck.findMany({ where, include: { customer: true, supplier: true, account: true }, orderBy: { dueDate: 'asc' } });
+    }
+    const [total, items, all] = await Promise.all([
+      this.prisma.bankCheck.count({ where }),
+      this.prisma.bankCheck.findMany({ where, include: { customer: true, supplier: true, account: true }, orderBy: { dueDate: 'asc' }, skip: page.skip, take: page.take }),
+      this.prisma.bankCheck.findMany({ select: { status: true, direction: true, amount: true } }),
+    ]);
+    const pending = all.filter((row) => row.status === 'PENDING');
+    return pageResult(items, total, page, {
+      summary: {
+        total: all.length,
+        pendingIn: pending.filter((row) => row.direction === 'IN').reduce((sum, row) => sum + row.amount, 0),
+        pendingInCount: pending.filter((row) => row.direction === 'IN').length,
+        pendingOut: pending.filter((row) => row.direction !== 'IN').reduce((sum, row) => sum + row.amount, 0),
+        pendingOutCount: pending.filter((row) => row.direction !== 'IN').length,
+      },
     });
   }
 
-  createCheck(data: {
+  async createCheck(data: {
     direction: CheckDirection;
     checkNumber: string;
     bankName: string;
@@ -138,6 +211,7 @@ export class FinanceService {
     notes?: string;
   }) {
     if (data.amount <= 0) throw new BadRequestException('مبلغ الشيك لازم يكون أكبر من صفر');
+    await assertPeriodsOpen(this.prisma, data.issueDate || new Date());
     return this.prisma.bankCheck.create({
       data: {
         direction: data.direction,
@@ -154,17 +228,41 @@ export class FinanceService {
     });
   }
 
-  async setCheckStatus(id: string, status: CheckStatus, accountId?: string) {
+  async setCheckStatus(id: string, status: CheckStatus, methodOrAccountId?: string) {
     const check = await this.prisma.bankCheck.findUnique({ where: { id } });
     if (!check) throw new NotFoundException('الشيك غير موجود');
     if (check.status === status) return check;
+    await assertPeriodsOpen(this.prisma, new Date());
+    if (status === CheckStatus.BOUNCED && check.salesInvoiceId) {
+      const inv = await this.prisma.salesInvoice.findUnique({ where: { id: check.salesInvoiceId }, select: { invoiceDate: true } });
+      if (inv) await assertPeriodsOpen(this.prisma, inv.invoiceDate);
+    }
+    if (status === CheckStatus.BOUNCED && check.purchaseInvoiceId) {
+      const inv = await this.prisma.purchaseInvoice.findUnique({ where: { id: check.purchaseInvoiceId }, select: { invoiceDate: true } });
+      if (inv) await assertPeriodsOpen(this.prisma, inv.invoiceDate);
+    }
 
-    return this.prisma.$transaction(async (tx) => {
+    let targetAccount = check.accountId || undefined;
+    let settledMethodId = '';
+    if (methodOrAccountId) {
+      const method = await this.prisma.payMethod.findUnique({ where: { id: methodOrAccountId } });
+      if (method?.kind === PayMethodKind.IMMEDIATE && method.cashAccountId) {
+        targetAccount = method.cashAccountId;
+        settledMethodId = method.id;
+      } else {
+        const byAccount = await this.prisma.payMethod.findUnique({ where: { cashAccountId: methodOrAccountId } });
+        if (byAccount?.cashAccountId) {
+          targetAccount = byAccount.cashAccountId;
+          settledMethodId = byAccount.id;
+        }
+      }
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
       const wasCleared = check.status === CheckStatus.CLEARED;
       const willClear = status === CheckStatus.CLEARED;
-      const targetAccount = accountId || check.accountId;
       if (willClear) {
-        if (!targetAccount) throw new BadRequestException('اختر حساب الخزنة عند التحصيل أو الصرف');
+        if (!targetAccount) throw new BadRequestException('اختر طريقة الدفع اللي هيدخل عليها الشيك');
         const sign = check.direction === CheckDirection.IN ? 1 : -1;
         await tx.cashAccount.update({
           where: { id: targetAccount },
@@ -176,7 +274,7 @@ export class FinanceService {
             direction: sign > 0 ? 'IN' : 'OUT',
             amount: check.amount,
             description: `شيك ${check.checkNumber} - ${check.bankName}`,
-            paymentMethod: PaymentMethod.CHECK,
+            paymentMethod: settledMethodId,
             reference: check.checkNumber,
           },
         });
@@ -187,8 +285,31 @@ export class FinanceService {
           data: { balance: { increment: sign * check.amount } },
         });
         await tx.cashTransaction.deleteMany({
-          where: { reference: check.checkNumber, accountId: check.accountId, paymentMethod: PaymentMethod.CHECK },
+          where: { reference: check.checkNumber, accountId: check.accountId },
         });
+      }
+      if (status === CheckStatus.BOUNCED && check.salesInvoiceId && check.customerId) {
+        await tx.customer.update({ where: { id: check.customerId }, data: { balance: { increment: check.amount } } });
+        const inv = await tx.salesInvoice.findUnique({ where: { id: check.salesInvoiceId } });
+        if (inv) {
+          const paid = Math.max(0, Math.round((inv.paidAmount - check.amount) * 100) / 100);
+          await tx.salesInvoice.update({
+            where: { id: inv.id },
+            data: { paidAmount: paid, status: paid <= 0 ? 'CONFIRMED' : paid + 0.001 >= inv.total ? 'PAID' : 'PARTIAL' },
+          });
+        }
+        // لا تحذف الإيصال هنا — العكس المحاسبي يحتاج المرجع؛ يُعلَّم بالارتداد فقط
+      }
+      if (status === CheckStatus.BOUNCED && check.purchaseInvoiceId && check.supplierId) {
+        await tx.supplier.update({ where: { id: check.supplierId }, data: { balance: { increment: check.amount } } });
+        const inv = await tx.purchaseInvoice.findUnique({ where: { id: check.purchaseInvoiceId } });
+        if (inv) {
+          const paid = Math.max(0, Math.round((inv.paidAmount - check.amount) * 100) / 100);
+          await tx.purchaseInvoice.update({
+            where: { id: inv.id },
+            data: { paidAmount: paid, status: paid <= 0 ? 'CONFIRMED' : paid + 0.001 >= inv.total ? 'PAID' : 'PARTIAL' },
+          });
+        }
       }
       return tx.bankCheck.update({
         where: { id },
@@ -196,5 +317,94 @@ export class FinanceService {
         include: { customer: true, supplier: true, account: true },
       });
     });
+
+    try {
+      if (status === CheckStatus.CLEARED) {
+        await this.posting.postCheckClear(id);
+      } else if (status === CheckStatus.BOUNCED) {
+        await this.posting.postCheckBounce(id);
+      } else if (status === CheckStatus.CANCELLED) {
+        await this.posting.reverseCheckLifecycle(id, `إلغاء شيك ${check.checkNumber}`);
+      } else if (status === CheckStatus.PENDING && check.status === CheckStatus.CLEARED) {
+        // الرجوع من محصّل إلى معلّق: عكس قيد التحصيل فقط
+        const clearEvent =
+          check.direction === CheckDirection.IN
+            ? AccountingEvent.CHECK_CLEAR_IN
+            : AccountingEvent.CHECK_CLEAR_OUT;
+        await this.posting.reverseActiveDocument(clearEvent, id, `إلغاء تحصيل شيك ${check.checkNumber}`);
+      }
+    } catch (error) {
+      console.error('Accounting check status post failed', error);
+      try {
+        if (status === CheckStatus.CLEARED) {
+          const event =
+            check.direction === CheckDirection.IN
+              ? AccountingEvent.CHECK_CLEAR_IN
+              : AccountingEvent.CHECK_CLEAR_OUT;
+          await this.accountingQueue.enqueue(event, id, { reason: (error as Error).message });
+        } else if (status === CheckStatus.BOUNCED) {
+          const event =
+            check.direction === CheckDirection.IN
+              ? AccountingEvent.CHECK_BOUNCE_IN
+              : AccountingEvent.CHECK_BOUNCE_OUT;
+          await this.accountingQueue.enqueue(event, id, { reason: (error as Error).message });
+        }
+      } catch (queueError) {
+        console.error('Accounting check enqueue failed', queueError);
+      }
+    }
+
+    return updated;
+  }
+
+  async listFixedAssets(activeOnly = true) {
+    const where = activeOnly ? { isActive: true } : {};
+    const items = await this.prisma.fixedAsset.findMany({
+      where,
+      orderBy: [{ acquiredAt: 'desc' }, { createdAt: 'desc' }],
+    });
+    const totalValue = Math.round(items.reduce((sum, row) => sum + row.value, 0) * 100) / 100;
+    return { items, count: items.length, totalValue, capital: totalValue };
+  }
+
+  async createFixedAsset(data: { name: string; value: number; acquiredAt?: string; notes?: string }) {
+    const name = data.name?.trim();
+    if (!name) throw new BadRequestException('اسم الأصل مطلوب');
+    if (!(data.value > 0)) throw new BadRequestException('قيمة الأصل لازم تكون أكبر من صفر');
+    return this.prisma.fixedAsset.create({
+      data: {
+        name,
+        value: Math.round(data.value * 100) / 100,
+        acquiredAt: data.acquiredAt ? new Date(data.acquiredAt) : new Date(),
+        notes: data.notes?.trim() || null,
+      },
+    });
+  }
+
+  async updateFixedAsset(
+    id: string,
+    data: { name?: string; value?: number; acquiredAt?: string; notes?: string | null; isActive?: boolean },
+  ) {
+    const current = await this.prisma.fixedAsset.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('الأصل غير موجود');
+    if (data.name !== undefined && !data.name.trim()) throw new BadRequestException('اسم الأصل مطلوب');
+    if (data.value !== undefined && !(data.value > 0)) throw new BadRequestException('قيمة الأصل لازم تكون أكبر من صفر');
+    return this.prisma.fixedAsset.update({
+      where: { id },
+      data: {
+        name: data.name?.trim(),
+        value: data.value === undefined ? undefined : Math.round(data.value * 100) / 100,
+        acquiredAt: data.acquiredAt ? new Date(data.acquiredAt) : undefined,
+        notes: data.notes === undefined ? undefined : (data.notes?.trim() || null),
+        isActive: data.isActive,
+      },
+    });
+  }
+
+  async removeFixedAsset(id: string) {
+    const current = await this.prisma.fixedAsset.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('الأصل غير موجود');
+    await this.prisma.fixedAsset.delete({ where: { id } });
+    return { ok: true };
   }
 }

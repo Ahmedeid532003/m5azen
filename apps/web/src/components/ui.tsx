@@ -1,4 +1,4 @@
-import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import { AlertOctagon, CalendarRange, ChevronLeft, ChevronRight, Inbox, RotateCcw, X } from 'lucide-react';
@@ -325,6 +325,20 @@ export function Td({ children, className = '' }: { children?: ReactNode; classNa
   return <td className={`border-t border-slate-100 px-4 py-3 align-middle ${className}`}>{children}</td>;
 }
 
+/** رأس عمود مبالغ: محاذاة يسار + أرقام متساوية العرض */
+export function AmountTh({ children, className = '' }: { children?: ReactNode; className?: string }) {
+  return <Th className={`ltr text-left tabular-nums ${className}`}>{children}</Th>;
+}
+
+/** خلية مبلغ: تحت العمود بالظبط بدون تحريك RTL */
+export function AmountTd({ children, className = '' }: { children?: ReactNode; className?: string }) {
+  return (
+    <Td className={`ltr text-left tabular-nums font-semibold tracking-tight ${className}`}>
+      <span dir="ltr">{children}</span>
+    </Td>
+  );
+}
+
 export function Empty({ text = 'لا توجد بيانات', hint, action }: { text?: string; hint?: string; action?: ReactNode }) {
   return (
     <div className="grid place-items-center px-4 py-14 text-center">
@@ -465,12 +479,26 @@ export function PrintHeader({
   title: string;
   subtitle?: string;
 }) {
+  const [company, setCompany] = useState({ name: 'نظام AK Tech لإدارة المخازن', logo: '/ak-tech-logo.png' });
+  useEffect(() => {
+    let alive = true;
+    import('../lib/company').then(({ companyLogoUrl, loadCompanyProfile }) => {
+      loadCompanyProfile().then((profile) => {
+        if (!alive) return;
+        setCompany({
+          name: profile.companyName,
+          logo: profile.hasLogo ? companyLogoUrl(profile.logoVersion) : '/ak-tech-logo.png',
+        });
+      });
+    });
+    return () => { alive = false; };
+  }, []);
   return (
     <div className="print-header mb-6 hidden border-b-2 border-brand-700 pb-4 print:flex print:items-center print:justify-between">
       <div className="flex items-center gap-3">
-        <img src="/ak-tech-logo.png" alt="AK Tech" className="h-16 w-16 object-contain" />
+        <img src={company.logo} alt={company.name} className="h-16 w-16 object-contain" />
         <div>
-          <div className="text-xl font-extrabold text-brand-800">نظام AK Tech لإدارة المخازن</div>
+          <div className="text-xl font-extrabold text-brand-800">{company.name}</div>
           <div className="text-sm text-brand-600">{title}</div>
           {subtitle && <div className="text-xs text-slate-500">{subtitle}</div>}
         </div>
@@ -511,7 +539,7 @@ export function Modal({
 
   if (!open) return null;
   return (
-    <div className="modal-backdrop fixed inset-0 z-50 grid place-items-center bg-slate-950/50 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="modal-backdrop fixed inset-0 z-50 grid place-items-center bg-slate-950/50 p-4 backdrop-blur-sm">
       <div
         className={`print-sheet modal-panel flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-black/5 ${wide ? 'max-w-4xl' : 'max-w-lg'}`}
         onClick={(e) => e.stopPropagation()}

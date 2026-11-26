@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './lib/auth';
+import { NAV_ITEMS } from './lib/nav';
 import { AppLayout } from './components/AppLayout';
 import { PageSkeleton } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
@@ -17,13 +18,24 @@ const ReturnsPage = lazy(() => import('./pages/ReturnsPage').then((m) => ({ defa
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const StockPage = lazy(() => import('./pages/StockPage').then((m) => ({ default: m.StockPage })));
-const DocumentsPage = lazy(() => import('./pages/DocumentsPage').then((m) => ({ default: m.DocumentsPage })));
+const ManufacturingPage = lazy(() => import('./pages/ManufacturingPage').then((m) => ({ default: m.ManufacturingPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
+const AccountingPage = lazy(() => import('./pages/AccountingPage').then((m) => ({ default: m.AccountingPage })));
+const HrPage = lazy(() => import('./pages/HrPage').then((m) => ({ default: m.HrPage })));
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
 const InsightsPage = lazy(() => import('./pages/InsightsPage').then((m) => ({ default: m.InsightsPage })));
 const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default: m.AuditPage })));
 const ReportBuilderPage = lazy(() => import('./pages/ReportBuilderPage').then((m) => ({ default: m.ReportBuilderPage })));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })));
+
+function PageGuard({ page, children }: { page: string; children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.access && !user.access[page]?.view) {
+    const next = NAV_ITEMS.find((item) => user.access?.[item.page]?.view);
+    return <Navigate to={next?.to || '/login'} replace />;
+  }
+  return <>{children}</>;
+}
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -45,29 +57,32 @@ export default function App() {
             </PrivateRoute>
           }
         >
-          <Route index element={<DashboardPage />} />
-          <Route path="warehouses" element={<WarehousesPage />} />
-          <Route path="products" element={<ProductsPage />} />
-          <Route path="stock" element={<StockPage />} />
-          <Route path="suppliers" element={<SuppliersPage />} />
-          <Route path="customers" element={<CustomersPage />} />
-          <Route path="cash" element={<CashPage />} />
-          <Route path="sales" element={<SalesPage />} />
-          <Route path="purchases" element={<PurchasesPage />} />
-          <Route path="returns" element={<ReturnsPage />} />
-          <Route path="documents" element={<DocumentsPage />} />
-          <Route path="finance" element={<FinancePage />} />
-          <Route path="reports" element={<ReportsPage />} />
-          <Route path="analytics" element={<AnalyticsPage />} />
-          <Route path="insights" element={<InsightsPage />} />
-          <Route path="audit" element={<AuditPage />} />
+          <Route index element={<PageGuard page="dashboard"><DashboardPage /></PageGuard>} />
+          <Route path="warehouses" element={<PageGuard page="warehouses"><WarehousesPage /></PageGuard>} />
+          <Route path="products" element={<PageGuard page="products"><ProductsPage /></PageGuard>} />
+          <Route path="stock" element={<PageGuard page="stock"><StockPage /></PageGuard>} />
+          <Route path="manufacturing" element={<PageGuard page="manufacturing"><ManufacturingPage /></PageGuard>} />
+          <Route path="suppliers" element={<PageGuard page="suppliers"><SuppliersPage /></PageGuard>} />
+          <Route path="customers" element={<PageGuard page="customers"><CustomersPage /></PageGuard>} />
+          <Route path="cash" element={<PageGuard page="cash"><CashPage /></PageGuard>} />
+          <Route path="sales" element={<PageGuard page="sales"><SalesPage /></PageGuard>} />
+          <Route path="purchases" element={<PageGuard page="purchases"><PurchasesPage /></PageGuard>} />
+          <Route path="returns" element={<PageGuard page="returns"><ReturnsPage /></PageGuard>} />
+          <Route path="documents" element={<Navigate to="/sales" replace />} />
+          <Route path="finance" element={<PageGuard page="finance"><FinancePage /></PageGuard>} />
+          <Route path="accounting" element={<PageGuard page="accounting"><AccountingPage /></PageGuard>} />
+          <Route path="hr" element={<PageGuard page="hr"><HrPage /></PageGuard>} />
+          <Route path="reports" element={<PageGuard page="reports"><ReportsPage /></PageGuard>} />
+          <Route path="analytics" element={<PageGuard page="analytics"><AnalyticsPage /></PageGuard>} />
+          <Route path="insights" element={<PageGuard page="insights"><InsightsPage /></PageGuard>} />
+          <Route path="audit" element={<PageGuard page="audit"><AuditPage /></PageGuard>} />
           <Route path="organization" element={<Navigate to="/" replace />} />
           <Route path="import" element={<Navigate to="/products" replace />} />
           <Route path="permissions" element={<Navigate to="/" replace />} />
-          <Route path="report-builder" element={<ReportBuilderPage />} />
+          <Route path="report-builder" element={<PageGuard page="reportBuilder"><ReportBuilderPage /></PageGuard>} />
           <Route path="tasks" element={<Navigate to="/" replace />} />
           <Route path="automation" element={<Navigate to="/" replace />} />
-          <Route path="settings" element={<SettingsPage />} />
+          <Route path="settings" element={<PageGuard page="settings"><SettingsPage /></PageGuard>} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />

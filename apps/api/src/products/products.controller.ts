@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
@@ -8,6 +8,8 @@ import { Type } from 'class-transformer';
 import { FieldType, Role } from '@prisma/client';
 import { ProductsService } from './products.service';
 import { Roles } from '../common/guards';
+import { userWarehouseIds } from '../common/warehouse-scope';
+import { PrismaService } from '../prisma/prisma.service';
 
 class FieldValueDto {
   @IsString() fieldId!: string;
@@ -32,7 +34,7 @@ class UpdateProductFieldDto {
 }
 
 class ProductDto {
-  @IsString() sku!: string;
+  @IsOptional() @IsString() sku?: string;
   @IsString() name!: string;
   @IsOptional() @IsString() unit?: string;
   @IsOptional() @IsNumber() costPrice?: number;
@@ -42,11 +44,14 @@ class ProductDto {
   @IsOptional() @IsNumber() packSize?: number;
   @IsOptional() @IsString() barcode?: string;
   @IsOptional() @IsString() brand?: string;
+  @IsOptional() @IsString() batterySize?: string;
   @IsOptional() @IsString() categoryId?: string;
   @IsOptional() @IsString() packUnit?: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => FieldValueDto)
   fieldValues?: FieldValueDto[];
+  @IsOptional() @IsArray() @IsString({ each: true })
+  warehouseIds?: string[];
 }
 
 class UpdateProductDto {
@@ -59,12 +64,15 @@ class UpdateProductDto {
   @IsOptional() @IsNumber() packSize?: number;
   @IsOptional() @IsString() barcode?: string;
   @IsOptional() @IsString() brand?: string;
+  @IsOptional() @IsString() batterySize?: string;
   @IsOptional() @IsString() categoryId?: string;
   @IsOptional() @IsString() packUnit?: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => FieldValueDto)
   fieldValues?: FieldValueDto[];
+  @IsOptional() @IsArray() @IsString({ each: true })
+  warehouseIds?: string[];
 }
 
 class ImportRowDto {
@@ -83,7 +91,10 @@ class ImportDto {
 
 @Controller('products')
 export class ProductsController {
-  constructor(private service: ProductsService) {}
+  constructor(
+    private service: ProductsService,
+    private prisma: PrismaService,
+  ) {}
 
   @Get('fields')
   listFields() {
@@ -130,9 +141,22 @@ export class ProductsController {
     return this.service.findByBarcode(code);
   }
 
+  @Get('next-sku')
+  async nextSku() {
+    return { sku: await this.service.nextSku() };
+  }
+
   @Get()
-  findAll(@Query('search') search?: string) {
-    return this.service.findAll(search);
+  async findAll(
+    @Req() req: { user: { userId: string; role: string } },
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('filter') filter?: string,
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    const warehouseIds = await userWarehouseIds(this.prisma, req.user);
+    return this.service.findAll({ search, page, pageSize, filter, warehouseId, warehouseIds });
   }
 
   @Get(':id/image')
@@ -181,5 +205,11 @@ export class ProductsController {
   @Roles(Role.ADMIN, Role.WAREHOUSE)
   update(@Param('id') id: string, @Body() dto: UpdateProductDto) {
     return this.service.update(id, dto);
+  }
+
+  @Delete(':id')
+  @Roles(Role.ADMIN, Role.WAREHOUSE)
+  remove(@Param('id') id: string) {
+    return this.service.remove(id);
   }
 }

@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
-import { IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
-import { CheckDirection, CheckStatus, PaymentMethod, Role } from '@prisma/client';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
+import { CheckDirection, CheckStatus, Role } from '@prisma/client';
 import { Roles } from '../common/guards';
 import { FinanceService } from './finance.service';
 
@@ -17,10 +17,11 @@ class CloseShiftDto {
 
 class ExpenseDto {
   @IsString() categoryId!: string;
-  @IsString() accountId!: string;
+  @IsOptional() @IsString() accountId?: string;
+  @IsOptional() @IsString() methodId?: string;
   @IsNumber() amount!: number;
   @IsOptional() @IsString() expenseDate?: string;
-  @IsOptional() @IsEnum(PaymentMethod) paymentMethod?: PaymentMethod;
+  @IsOptional() @IsString() paymentMethod?: string;
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsString() shiftId?: string;
 }
@@ -35,6 +36,21 @@ class CheckDto {
   @IsOptional() @IsString() customerId?: string;
   @IsOptional() @IsString() supplierId?: string;
   @IsOptional() @IsString() notes?: string;
+}
+
+class FixedAssetDto {
+  @IsString() name!: string;
+  @IsNumber() value!: number;
+  @IsOptional() @IsString() acquiredAt?: string;
+  @IsOptional() @IsString() notes?: string;
+}
+
+class FixedAssetUpdateDto {
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsNumber() value?: number;
+  @IsOptional() @IsString() acquiredAt?: string;
+  @IsOptional() @IsString() notes?: string;
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
 @Controller('finance')
@@ -75,8 +91,8 @@ export class FinanceController {
   }
 
   @Get('expenses')
-  expenses() {
-    return this.service.listExpenses();
+  expenses(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    return this.service.listExpenses({ page, pageSize });
   }
 
   @Post('expenses')
@@ -86,8 +102,8 @@ export class FinanceController {
   }
 
   @Get('checks')
-  checks() {
-    return this.service.listChecks();
+  checks(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('status') status?: string, @Query('direction') direction?: string) {
+    return this.service.listChecks({ page, pageSize, status, direction });
   }
 
   @Post('checks')
@@ -98,7 +114,30 @@ export class FinanceController {
 
   @Patch('checks/:id')
   @Roles(Role.ADMIN, Role.ACCOUNTANT)
-  setCheck(@Param('id') id: string, @Body() body: { status: CheckStatus; accountId?: string }) {
-    return this.service.setCheckStatus(id, body.status, body.accountId);
+  setCheck(@Param('id') id: string, @Body() body: { status: CheckStatus; accountId?: string; methodId?: string }) {
+    return this.service.setCheckStatus(id, body.status, body.methodId || body.accountId);
+  }
+
+  @Get('fixed-assets')
+  fixedAssets(@Query('all') all?: string) {
+    return this.service.listFixedAssets(all !== '1');
+  }
+
+  @Post('fixed-assets')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  createFixedAsset(@Body() dto: FixedAssetDto) {
+    return this.service.createFixedAsset(dto);
+  }
+
+  @Patch('fixed-assets/:id')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  updateFixedAsset(@Param('id') id: string, @Body() dto: FixedAssetUpdateDto) {
+    return this.service.updateFixedAsset(id, dto);
+  }
+
+  @Delete('fixed-assets/:id')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  removeFixedAsset(@Param('id') id: string) {
+    return this.service.removeFixedAsset(id);
   }
 }

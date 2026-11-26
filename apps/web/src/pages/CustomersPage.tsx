@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CircleDollarSign, FileText, Hash, MapPin, Pencil, Phone, Plus, Printer, ShieldAlert, Users, Wallet } from 'lucide-react';
-import ExcelJS from 'exceljs';
+import { useEffect, useState } from 'react';
+import { CircleDollarSign, FileText, Hash, MapPin, Pencil, Phone, Plus, Printer, Users, Wallet, Warehouse } from 'lucide-react';
+import { loadExcel } from '../lib/excel';
 import { api, formatDate, formatMoney, initialQuery } from '../lib/api';
 import { urgentInvoiceDate } from '../lib/due';
 import { DueAmount } from '../components/DueAmount';
-import { usePagedList } from '../lib/paging';
 import { useFeedback } from '../lib/feedback';
 import { useColumns } from '../lib/columns';
 import { FilterOption, IconAction, ListBar } from '../components/ListBar';
 import { NotesPanel } from '../components/NotesPanel';
 import { EntityWorkspace } from '../components/EntityWorkspace';
+import { WarehouseMultiSelect } from '../components/WarehouseMultiSelect';
+import { LedgerDetailModal } from '../components/LedgerDetailModal';
 import {
-  Badge, Button, Card, Empty, Field, Input, Modal, NumberInput, PageHeader, Pager, PrintHeader, Select, StatCard, StatGrid, Table, Td, Th,
+  Badge, Button, Card, Empty, Field, Input, Label, Modal, PageHeader, Pager, PrintHeader, Select, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
 
 type Customer = {
@@ -21,9 +22,9 @@ type Customer = {
   phone?: string | null;
   address?: string | null;
   balance: number;
-  creditLimit: number;
   priceList?: string;
   isActive?: boolean;
+  warehouses?: { warehouseId: string; warehouse?: { id: string; name: string } }[];
 };
 
 type CustomerForm = {
@@ -31,45 +32,57 @@ type CustomerForm = {
   name: string;
   phone: string;
   address: string;
-  creditLimit: number | '';
   priceList: string;
   isActive: boolean;
+  warehouseIds: string[];
 };
 
-const emptyCustomer: CustomerForm = { code: '', name: '', phone: '', address: '', creditLimit: '', priceList: 'RETAIL', isActive: true };
+const emptyCustomer: CustomerForm = { code: '', name: '', phone: '', address: '', priceList: 'RETAIL', isActive: true, warehouseIds: [] };
 const CUSTOMER_VIEW = 'm5azen.customersView';
 
 type StatementRow = {
   date: string; type: string; ref: string; debit: number; credit: number; balance: number;
   method?: string | null;
+  kind?: string;
+  id?: string;
 };
 
 export function CustomersPage() {
   const [items, setItems] = useState<Customer[]>([]);
+  const [listPage, setListPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState({ debitCount: 0, activeCount: 0, totalDue: 0 });
   const [search, setSearch] = useState(initialQuery);
-  const [listView, setListView] = useState<'all' | 'debit' | 'limit'>('all');
+  const [listView, setListView] = useState<'all' | 'debit'>('all');
   const [view, setView] = useState<'table' | 'cards'>(() => (localStorage.getItem(CUSTOMER_VIEW) === 'cards' ? 'cards' : 'table'));
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [stmtOpen, setStmtOpen] = useState(false);
   const [statement, setStatement] = useState<{ customer: Customer; statement: StatementRow[]; balance: number } | null>(null);
+  const [ledgerDetail, setLedgerDetail] = useState<{ kind: string; id: string; title: string } | null>(null);
   const [form, setForm] = useState<CustomerForm>(emptyCustomer);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [views, setViews] = useState<{ id: string; name: string; query: string }[]>([]);
   const [dueDates, setDueDates] = useState<Record<string, string>>({});
   const feedback = useFeedback();
 
   async function load() {
-    const customers = await api<Customer[]>('/customers');
-    setItems(customers);
-    const sales = await api<{ status: string; invoiceDate: string; total: number; paidAmount: number; customer: { id: string } }[]>('/sales').catch(() => []);
+    const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
+    if (search.trim()) params.set('search', search.trim());
+    if (listView === 'debit') params.set('balance', 'debit');
+    const customers = await api<{ items: Customer[]; total: number; summary: typeof summary }>(`/customers?${params}`);
+    setItems(customers.items);
+    setTotal(customers.total);
+    setSummary(customers.summary);
+    const sales = await api<{ invoiceDate: string; total: number; paidAmount: number; customerId: string }[]>('/sales/dues').catch(() => []);
     const grouped = new Map<string, { invoiceDate: string; remaining: number }[]>();
     for (const inv of sales) {
-      if (inv.status === 'CANCELLED' || inv.status === 'DRAFT') continue;
-      const rows = grouped.get(inv.customer.id) || [];
+      const rows = grouped.get(inv.customerId) || [];
       rows.push({ invoiceDate: inv.invoiceDate, remaining: inv.total - inv.paidAmount });
-      grouped.set(inv.customer.id, rows);
+      grouped.set(inv.customerId, rows);
     }
     const dates: Record<string, string> = {};
     grouped.forEach((rows, id) => {
@@ -85,28 +98,26 @@ export function CustomersPage() {
     return <span className="font-extrabold">{formatMoney(row.balance)}</span>;
   }
 
-  useEffect(() => { load(); api<{ id: string; name: string; query: string }[]>('/work/views?module=customers').then(setViews).catch(() => setViews([])); }, []);
+  useEffect(() => {
+    api<{ id: string; name: string; query: string }[]>('/work/views?module=customers').then(setViews).catch(() => setViews([]));
+    api<{ id: string; name: string }[]>('/warehouses').then(setWarehouses).catch(() => setWarehouses([]));
+  }, []);
+  useEffect(() => { setListPage(1); }, [search, listView, pageSize]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { load().catch(() => undefined); }, 200);
+    return () => window.clearTimeout(timer);
+  }, [listPage, pageSize, search, listView]);
 
   useEffect(() => {
     const open = new URLSearchParams(window.location.search).get('open');
     if (open) showStatement(open);
   }, []);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((c) => {
-      const matches = !q || [c.code, c.name, c.phone || ''].some((x) => x.toLowerCase().includes(q));
-      if (!matches) return false;
-      if (listView === 'debit') return c.balance > 0;
-      if (listView === 'limit') return c.creditLimit > 0 && c.balance >= c.creditLimit;
-      return true;
-    });
-  }, [items, search, listView]);
-
-  const pager = usePagedList(filtered, `${search}:${listView}`);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const pageFrom = total === 0 ? 0 : (Math.min(listPage, pageCount) - 1) * pageSize + 1;
+  const pageTo = Math.min(Math.min(listPage, pageCount) * pageSize, total);
   const customerColumns = useColumns('m5azen.cols.customers', [
     { id: 'balance', label: 'الرصيد' },
-    { id: 'limit', label: 'حد الائتمان' },
     { id: 'phone', label: 'الهاتف' },
     { id: 'address', label: 'العنوان' },
     { id: 'name', label: 'الاسم' },
@@ -116,10 +127,9 @@ export function CustomersPage() {
     code: !form.code.trim() ? 'كود العميل مطلوب' : items.some((row) => row.id !== editingId && row.code.toLowerCase() === form.code.trim().toLowerCase()) ? 'الكود مستخدم لعميل آخر' : '',
     name: form.name.trim().length < 2 ? 'اسم العميل حرفين على الأقل' : '',
   };
-  const debitCount = items.filter((row) => row.balance > 0).length;
-  const limitCount = items.filter((row) => row.creditLimit > 0 && row.balance >= row.creditLimit).length;
-  const activeCount = items.filter((row) => row.isActive !== false).length;
-  const totalDue = items.reduce((sum, row) => sum + Math.max(0, row.balance), 0);
+  const debitCount = summary.debitCount;
+  const activeCount = summary.activeCount;
+  const totalDue = summary.totalDue;
 
   function openCreate() {
     setEditingId(null);
@@ -134,9 +144,9 @@ export function CustomersPage() {
       name: row.name,
       phone: row.phone || '',
       address: row.address || '',
-      creditLimit: row.creditLimit,
       priceList: row.priceList || 'RETAIL',
       isActive: row.isActive !== false,
+      warehouseIds: (row.warehouses || []).map((row) => row.warehouseId),
     });
     setOpen(true);
   }
@@ -150,8 +160,8 @@ export function CustomersPage() {
         name: form.name.trim(),
         phone: form.phone.trim(),
         address: form.address.trim(),
-        creditLimit: form.creditLimit === '' ? 0 : form.creditLimit,
         priceList: form.priceList,
+        warehouseIds: form.warehouseIds,
         ...(editingId ? { isActive: form.isActive } : {}),
       };
       await api(editingId ? `/customers/${editingId}` : '/customers', {
@@ -169,10 +179,15 @@ export function CustomersPage() {
   }
 
   async function exportRows() {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (listView === 'debit') params.set('balance', 'debit');
+    const rows = await api<Customer[]>(`/customers${params.toString() ? `?${params}` : ''}`);
+    const ExcelJS = await loadExcel();
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('العملاء');
-    sheet.addRow(['الكود', 'الاسم', 'الهاتف', 'العنوان', 'حد الائتمان', 'الرصيد', 'الحالة']);
-    filtered.forEach((row) => sheet.addRow([row.code, row.name, row.phone || '', row.address || '', row.creditLimit, row.balance, row.isActive === false ? 'موقوف' : 'نشط']));
+    sheet.addRow(['الكود', 'الاسم', 'الهاتف', 'العنوان', 'الرصيد', 'الحالة']);
+    rows.forEach((row) => sheet.addRow([row.code, row.name, row.phone || '', row.address || '', row.balance, row.isActive === false ? 'موقوف' : 'نشط']));
     const buffer = await workbook.xlsx.writeBuffer();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([buffer]));
@@ -207,7 +222,7 @@ export function CustomersPage() {
   function applyView(query: string) {
     const parsed = JSON.parse(query) as { search?: string; listView?: 'all' | 'debit' | 'limit' };
     setSearch(parsed.search || '');
-    setListView(parsed.listView || 'all');
+    setListView(parsed.listView === 'debit' ? 'debit' : 'all');
   }
 
   return (
@@ -233,7 +248,6 @@ export function CustomersPage() {
         <StatCard label="إجمالي العملاء" value={items.length} hint={`${activeCount} نشط · ${items.length - activeCount} موقوف`} icon={Users} tone="brand" active={listView === 'all'} onClick={() => setListView('all')} />
         <StatCard label="إجمالي المستحقات" value={formatMoney(totalDue)} hint="مبالغ مستحقة على العملاء" icon={Wallet} tone="emerald" />
         <StatCard label="عليهم رصيد" value={debitCount} hint="اضغط لعرضهم فقط" icon={CircleDollarSign} tone="amber" active={listView === 'debit'} onClick={() => setListView('debit')} />
-        <StatCard label="تجاوزوا حد الائتمان" value={limitCount} hint="يحتاجون تحصيل قبل البيع الآجل" icon={ShieldAlert} tone="rose" active={listView === 'limit'} onClick={() => setListView('limit')} />
       </StatGrid>
 
       <Card>
@@ -250,7 +264,7 @@ export function CustomersPage() {
           filter={(
             <div className="space-y-1">
               <div className="mb-2 text-xs font-bold text-muted">تصفية العملاء</div>
-              {([['all', 'الكل'], ['debit', 'عليهم رصيد'], ['limit', 'تجاوزوا الحد']] as const).map(([key, label]) => (
+              {([['all', 'الكل'], ['debit', 'عليهم رصيد']] as const).map(([key, label]) => (
                 <FilterOption key={key} active={listView === key} onClick={() => setListView(key)}>{label}</FilterOption>
               ))}
             </div>
@@ -263,10 +277,10 @@ export function CustomersPage() {
             ))}
           </div>
         )}
-        {filtered.length === 0 ? <Empty text="لا يوجد عملاء مطابقون" hint="غيّر البحث أو التصفية" /> : view === 'cards' ? (
+        {items.length === 0 ? <Empty text="لا يوجد عملاء مطابقون" hint="غيّر البحث أو التصفية" /> : view === 'cards' ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {pager.slice.map((row) => (
+              {items.map((row) => (
                 <div key={row.id} className="lift rounded-2xl border border-slate-200 bg-white p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
@@ -292,7 +306,7 @@ export function CustomersPage() {
                 </div>
               ))}
             </div>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         ) : (
           <>
@@ -300,7 +314,6 @@ export function CustomersPage() {
               <thead>
                 <tr>
                   {customerColumns.visible('balance') && <Th>الرصيد</Th>}
-                  {customerColumns.visible('limit') && <Th>حد الائتمان</Th>}
                   {customerColumns.visible('phone') && <Th>الهاتف</Th>}
                   {customerColumns.visible('address') && <Th>العنوان</Th>}
                   {customerColumns.visible('name') && <Th>الاسم</Th>}
@@ -310,10 +323,9 @@ export function CustomersPage() {
                 </tr>
               </thead>
               <tbody>
-                {pager.slice.map((row) => (
+                {items.map((row) => (
                   <tr key={row.id} className={row.balance > 0 ? 'row-debit' : row.balance < 0 ? 'row-credit' : ''}>
                     {customerColumns.visible('balance') && <Td>{customerBalance(row)}</Td>}
-                    {customerColumns.visible('limit') && <Td>{formatMoney(row.creditLimit)}</Td>}
                     {customerColumns.visible('phone') && <Td><bdi dir="ltr" className="font-medium text-slate-600">{row.phone || '—'}</bdi></Td>}
                     {customerColumns.visible('address') && <Td className="max-w-xs truncate text-muted">{row.address || '—'}</Td>}
                     {customerColumns.visible('name') && (
@@ -340,7 +352,7 @@ export function CustomersPage() {
                 ))}
               </tbody>
             </Table>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         )}
       </Card>
@@ -359,15 +371,23 @@ export function CustomersPage() {
           <Field label="العنوان" icon={<MapPin size={16} />}>
             <Input value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} />
           </Field>
-          <Field label="حد الائتمان" hint="صفر يعني بدون حد. أي رقم أكبر يمنع فاتورة الآجل لو الرصيد هيتعداه.">
-            <NumberInput value={form.creditLimit} onValueChange={(value) => setForm({ ...form, creditLimit: value })} />
-          </Field>
           <Field label="قائمة السعر">
             <Select value={form.priceList} onChange={(event) => setForm({ ...form, priceList: event.target.value })}>
               <option value="RETAIL">قطاعي</option>
               <option value="WHOLESALE">جملة</option>
             </Select>
           </Field>
+          <div>
+            <Label>
+              <span className="inline-flex items-center gap-1.5"><Warehouse size={15} className="text-slate-400" /> المخازن</span>
+            </Label>
+            <WarehouseMultiSelect
+              warehouses={warehouses}
+              value={form.warehouseIds}
+              onChange={(warehouseIds) => setForm({ ...form, warehouseIds })}
+              hint="العميل يظهر ليوزر المخازن دي فقط. لو مفيش اختيار يظهر للكل"
+            />
+          </div>
           {editingId && (
             <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
               <input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} />
@@ -416,7 +436,20 @@ export function CustomersPage() {
                   <tr key={i} className={r.debit > 0 ? 'row-debit' : r.credit > 0 ? 'row-credit' : ''}>
                     <Td className="whitespace-nowrap text-slate-600">{formatDate(r.date)}</Td>
                     <Td className="font-semibold">{r.type}</Td>
-                    <Td><span className="font-mono text-xs font-bold text-brand-700" dir="ltr">{r.ref}</span></Td>
+                    <Td>
+                      {r.kind && r.id ? (
+                        <button
+                          type="button"
+                          className="font-mono text-xs font-bold text-brand-700 underline-offset-2 hover:underline"
+                          dir="ltr"
+                          onClick={() => setLedgerDetail({ kind: r.kind!, id: r.id!, title: `${r.type} · ${r.ref}` })}
+                        >
+                          {r.ref}
+                        </button>
+                      ) : (
+                        <span className="font-mono text-xs font-bold text-brand-700" dir="ltr">{r.ref}</span>
+                      )}
+                    </Td>
                     <Td className="text-muted">{r.method || '—'}</Td>
                     <Td className="font-semibold text-emerald-700">{r.debit ? formatMoney(r.debit) : '—'}</Td>
                     <Td className="font-semibold text-rose-700">{r.credit ? formatMoney(r.credit) : '—'}</Td>
@@ -430,6 +463,15 @@ export function CustomersPage() {
           </div>
         )}
       </Modal>
+
+      <LedgerDetailModal
+        open={!!ledgerDetail}
+        onClose={() => setLedgerDetail(null)}
+        party="customer"
+        kind={ledgerDetail?.kind}
+        id={ledgerDetail?.id}
+        title={ledgerDetail?.title}
+      />
     </div>
   );
 }

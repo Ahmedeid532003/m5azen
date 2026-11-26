@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Barcode, Boxes, Coins, Columns3, Package, Pencil, Plus, Tag, TrendingDown, TriangleAlert, Upload, Warehouse } from 'lucide-react';
-import ExcelJS from 'exceljs';
+import { useEffect, useRef, useState } from 'react';
+import { Barcode, Boxes, Coins, Columns3, Package, Pencil, Plus, Tag, Trash2, TrendingDown, TriangleAlert, Upload, Warehouse } from 'lucide-react';
+import { loadExcel } from '../lib/excel';
 import { api, formatMoney, getApiBase, initialQuery, productImageUrl } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useConfirm, useToast } from '../lib/feedback';
 import { ListBar, IconAction } from '../components/ListBar';
 import { useColumns } from '../lib/columns';
-import { usePagedList } from '../lib/paging';
+import { WarehouseMultiSelect } from '../components/WarehouseMultiSelect';
 import {
   Badge, Button, Card, Empty, Field, Input, Label, Modal, NumberInput, PageHeader, Pager, Select, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
@@ -43,33 +43,41 @@ type Product = {
   minStock: number;
   barcode?: string | null;
   brand?: string | null;
+  batterySize?: string | null;
   categoryId?: string | null;
   packUnit?: string | null;
   packSize?: number;
   imageFile?: string | null;
   fieldValues: { fieldId: string; value: string; field: CustomField }[];
   stockBalances: { quantity: number; warehouse: { name: string } }[];
+  warehouses?: { warehouseId: string; warehouse?: { id: string; name: string } }[];
   category?: { id: string; name: string } | null;
 };
 
 const DRAFT_KEY = 'm5azen.productDraft';
 const VIEW_KEY = 'm5azen.productsView';
 
+const UNIT_OPTIONS = ['قطعة', 'كيلو'] as const;
+
 const emptyCreate = {
   sku: '',
   name: '',
-  unit: 'قطعة',
+  unit: 'قطعة' as string,
   salePrice: '' as number | '',
   wholesalePrice: '' as number | '',
   minStock: '' as number | '',
   barcode: '',
   brand: '',
+  batterySize: '',
   categoryId: '',
-  packUnit: '',
-  packSize: '' as number | '',
+  warehouseIds: [] as string[],
 };
 
 type ProductForm = typeof emptyCreate;
+
+function normalizeUnit(unit: string) {
+  return unit === 'كيلو' ? 'كيلو' : 'قطعة';
+}
 
 function productIssues(form: ProductForm, items: Product[], ignoreId?: string, costPrice = 0) {
   const errors: Partial<Record<'sku' | 'name' | 'barcode' | 'salePrice', string>> = {};
@@ -86,18 +94,14 @@ function productIssues(form: ProductForm, items: Product[], ignoreId?: string, c
   return { errors, warnings };
 }
 
-const STEPS = ['بيانات الصنف', 'السعر والمخزون', 'حقول إضافية'];
+const STEPS = ['بيانات الصنف', 'السعر والمخزون'];
 
 function ProductFormWizard({
   form,
   setForm,
   issues,
-  brands,
-  units,
   categories,
-  fields,
-  fieldValues,
-  setFieldValues,
+  warehouses,
   costPrice,
   onAddCategory,
   onSubmit,
@@ -106,12 +110,8 @@ function ProductFormWizard({
   form: ProductForm;
   setForm: (form: ProductForm) => void;
   issues: ReturnType<typeof productIssues>;
-  brands: string[];
-  units: string[];
   categories: { id: string; name: string }[];
-  fields: CustomField[];
-  fieldValues: Record<string, string>;
-  setFieldValues: (values: Record<string, string>) => void;
+  warehouses: { id: string; name: string }[];
   costPrice?: number;
   onAddCategory: (name: string) => Promise<string>;
   onSubmit: () => void;
@@ -120,10 +120,11 @@ function ProductFormWizard({
   const [step, setStep] = useState(0);
   const [categoryName, setCategoryName] = useState('');
   const blocked = step === 0 && !!(issues.errors.sku || issues.errors.name || issues.errors.barcode);
+  const lastStep = STEPS.length - 1;
 
   return (
     <div>
-      <div className="mb-4 grid grid-cols-3 gap-2">
+      <div className="mb-4 grid grid-cols-2 gap-2">
         {STEPS.map((label, index) => (
           <button
             key={label}
@@ -140,22 +141,22 @@ function ProductFormWizard({
       </div>
       {step === 0 && (
         <div className="space-y-3">
-          <Field label="كود الصنف" icon={<Tag size={16} />} error={issues.errors.sku}>
-            <Input value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} placeholder="SKU-100" />
+          <Field label="كود الصنف" icon={<Tag size={16} />} hint="يتولد تلقائيًا">
+            <Input value={form.sku} readOnly disabled dir="ltr" />
           </Field>
           <Field label="اسم الصنف" icon={<Package size={16} />} error={issues.errors.name}>
             <Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
           </Field>
-          <Field label="وحدة القياس" icon={<Boxes size={16} />} hint="اقتراحات من الأصناف الموجودة">
-            <Input list="product-units" value={form.unit} onChange={(event) => setForm({ ...form, unit: event.target.value })} />
-            <datalist id="product-units">{units.map((unit) => <option key={unit} value={unit} />)}</datalist>
+          <Field label="وحدة القياس" icon={<Boxes size={16} />}>
+            <Select value={normalizeUnit(form.unit)} onChange={(event) => setForm({ ...form, unit: event.target.value })}>
+              {UNIT_OPTIONS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+            </Select>
+          </Field>
+          <Field label="مقاس البطارية" icon={<Tag size={16} />} hint="مثال: 55 أمبير / 70 أمبير">
+            <Input value={form.batterySize} onChange={(event) => setForm({ ...form, batterySize: event.target.value })} placeholder="55 أمبير" />
           </Field>
           <Field label="الباركود" icon={<Barcode size={16} />} error={issues.errors.barcode}>
             <Input value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
-          </Field>
-          <Field label="الماركة" icon={<Tag size={16} />} hint="تظهر ماركات محفوظة أثناء الكتابة">
-            <Input list="product-brands" value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value })} />
-            <datalist id="product-brands">{brands.map((brand) => <option key={brand} value={brand} />)}</datalist>
           </Field>
           <Field label="التصنيف" icon={<Warehouse size={16} />}>
             <Select value={form.categoryId} onChange={(event) => setForm({ ...form, categoryId: event.target.value })}>
@@ -171,6 +172,17 @@ function ProductFormWizard({
               setForm({ ...form, categoryId: id });
               setCategoryName('');
             }}>إضافة</Button>
+          </div>
+          <div>
+            <Label>
+              <span className="inline-flex items-center gap-1.5"><Warehouse size={15} className="text-slate-400" /> المخازن</span>
+            </Label>
+            <WarehouseMultiSelect
+              warehouses={warehouses}
+              value={form.warehouseIds}
+              onChange={(warehouseIds) => setForm({ ...form, warehouseIds })}
+              hint="اختار مخزن أو أكتر. لو مفيش اختيار، الصنف يبقى لكل المخازن"
+            />
           </div>
         </div>
       )}
@@ -191,43 +203,11 @@ function ProductFormWizard({
           <Field label="حد الطلب" hint="لو الرصيد نزل عن الرقم ده يظهر تنبيه نقص">
             <NumberInput value={form.minStock} onValueChange={(value) => setForm({ ...form, minStock: value })} />
           </Field>
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="وحدة العبوة">
-              <Input value={form.packUnit} placeholder="كرتونة" onChange={(event) => setForm({ ...form, packUnit: event.target.value })} />
-            </Field>
-            <Field label="القطع في العبوة">
-              <NumberInput value={form.packSize} onValueChange={(value) => setForm({ ...form, packSize: value })} />
-            </Field>
-          </div>
         </div>
-      )}
-      {step === 2 && (
-        fields.length === 0 ? <Empty text="لا حقول إضافية" hint="تقدر تضيفها من إدارة الحقول، والخطوة دي اختيارية" /> : (
-          <div className="space-y-3">
-            {fields.map((field) => (
-              <Field key={field.id} label={field.label}>
-                {field.fieldType === 'SELECT' ? (
-                  <Select value={fieldValues[field.id] || ''} onChange={(event) => setFieldValues({ ...fieldValues, [field.id]: event.target.value })}>
-                    <option value="">—</option>
-                    {(field.options || '').split(',').map((option) => option.trim()).filter(Boolean).map((option) => (
-                      <option key={option} value={option}>{option}</option>
-                    ))}
-                  </Select>
-                ) : (
-                  <Input
-                    type={field.fieldType === 'NUMBER' ? 'number' : field.fieldType === 'DATE' ? 'date' : 'text'}
-                    value={fieldValues[field.id] || ''}
-                    onChange={(event) => setFieldValues({ ...fieldValues, [field.id]: event.target.value })}
-                  />
-                )}
-              </Field>
-            ))}
-          </div>
-        )
       )}
       <div className="mt-4 flex gap-2">
         {step > 0 && <Button type="button" variant="secondary" onClick={() => setStep((current) => current - 1)}>السابق</Button>}
-        {step < 2 ? (
+        {step < lastStep ? (
           <Button type="button" className="flex-1" disabled={blocked} onClick={() => setStep((current) => current + 1)}>التالي</Button>
         ) : (
           <Button type="button" className="flex-1" onClick={onSubmit}>{submitLabel}</Button>
@@ -246,29 +226,20 @@ export function ProductsPage() {
   const [pendingImage, setPendingImage] = useState<File | null>(null);
   const canImport = user?.role === 'ADMIN' || user?.role === 'WAREHOUSE';
   const [items, setItems] = useState<Product[]>([]);
+  const [listPage, setListPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState({ total: 0, low: 0, noBarcode: 0, loss: 0, stockValue: 0, units: 0, brands: [] as string[], unitNames: [] as string[] });
   const [fields, setFields] = useState<CustomField[]>([]);
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [search, setSearch] = useState(initialQuery);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [createForm, setCreateForm] = useState(emptyCreate);
-  const [createFieldValues, setCreateFieldValues] = useState<Record<string, string>>({});
-  const [editForm, setEditForm] = useState({
-    sku: '',
-    name: '',
-    unit: 'قطعة',
-    salePrice: '' as number | '',
-    wholesalePrice: '' as number | '',
-    minStock: '' as number | '',
-    barcode: '',
-    brand: '',
-    categoryId: '',
-    packUnit: '',
-    packSize: '' as number | '',
-  });
-  const [editFieldValues, setEditFieldValues] = useState<Record<string, string>>({});
+  const [editForm, setEditForm] = useState({ ...emptyCreate });
   const [fieldForm, setFieldForm] = useState({
     name: '',
     label: '',
@@ -279,86 +250,73 @@ export function ProductsPage() {
   const [viewMode, setViewMode] = useState<'table' | 'cards'>(() => (localStorage.getItem(VIEW_KEY) === 'cards' ? 'cards' : 'table'));
 
   async function load() {
-    const [products, defs, cats] = await Promise.all([
-      api<Product[]>('/products'),
+    const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
+    if (search.trim()) params.set('search', search.trim());
+    if (listFilter !== 'all') params.set('filter', listFilter);
+    const [products, defs, cats, wh] = await Promise.all([
+      api<{ items: Product[]; total: number; summary: typeof stats }>(`/products?${params}`),
       api<CustomField[]>('/products/fields'),
       api<{ id: string; name: string }[]>('/products/categories'),
+      api<{ id: string; name: string }[]>('/warehouses'),
     ]);
-    setItems(products);
+    setItems(products.items);
+    setTotal(products.total);
+    setStats(products.summary);
     setFields(defs);
     setCategories(cats);
+    setWarehouses(wh);
   }
 
+  useEffect(() => { setListPage(1); }, [search, listFilter, pageSize]);
   useEffect(() => {
-    load();
-  }, []);
+    const timer = window.setTimeout(() => { load().catch(() => undefined); }, 200);
+    return () => window.clearTimeout(timer);
+  }, [listPage, pageSize, search, listFilter]);
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((product) => {
-      const qty = product.stockBalances.reduce((sum, row) => sum + row.quantity, 0);
-      const text = [product.sku, product.name, product.barcode || '', product.brand || '', product.unit].join(' ').toLowerCase();
-      if (q && !text.includes(q)) return false;
-      if (listFilter === 'low') return product.minStock > 0 && qty <= product.minStock;
-      if (listFilter === 'barcode') return !product.barcode;
-      if (listFilter === 'loss') return product.costPrice > 0 && product.salePrice < product.costPrice;
-      return true;
-    });
-  }, [items, search, listFilter]);
-
-  const stats = useMemo(() => {
-    const low = items.filter((product) => {
-      const qty = product.stockBalances.reduce((sum, row) => sum + row.quantity, 0);
-      return product.minStock > 0 && qty <= product.minStock;
-    }).length;
-    return {
-      total: items.length,
-      low,
-      noBarcode: items.filter((product) => !product.barcode).length,
-      loss: items.filter((product) => product.costPrice > 0 && product.salePrice < product.costPrice).length,
-      stockValue: items.reduce((sum, product) => sum + product.costPrice * product.stockBalances.reduce((s, row) => s + row.quantity, 0), 0),
-      units: items.reduce((sum, product) => sum + product.stockBalances.reduce((s, row) => s + row.quantity, 0), 0),
-    };
-  }, [items]);
-
-  const pager = usePagedList(visible, `${search}:${listFilter}`);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const pageFrom = total === 0 ? 0 : (Math.min(listPage, pageCount) - 1) * pageSize + 1;
+  const pageTo = Math.min(Math.min(listPage, pageCount) * pageSize, total);
   const productColumns = useColumns('m5azen.cols.products', [
     { id: 'sku', label: 'الكود' },
     { id: 'barcode', label: 'الباركود' },
     { id: 'name', label: 'الاسم' },
+    { id: 'batterySize', label: 'المقاس' },
     { id: 'category', label: 'القسم' },
     { id: 'cost', label: 'سعر الشراء' },
     { id: 'margin', label: 'نسبة الربح' },
     { id: 'sale', label: 'سعر البيع' },
     { id: 'min', label: 'حد الطلب' },
     { id: 'qty', label: 'الرصيد' },
-    ...fields.slice(0, 3).map((field) => ({ id: `field-${field.id}`, label: field.label })),
   ]);
-  const brands = useMemo(() => [...new Set(items.map((product) => product.brand).filter(Boolean))] as string[], [items]);
-  const units = useMemo(() => [...new Set(items.map((product) => product.unit).filter(Boolean))], [items]);
-
   useEffect(() => {
     if (!createOpen) return;
     const timer = window.setTimeout(() => {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: createForm, fields: createFieldValues }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: createForm }));
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [createOpen, createForm, createFieldValues]);
+  }, [createOpen, createForm]);
 
   async function exportProducts() {
+    const ExcelJS = await loadExcel();
     const wb = new ExcelJS.Workbook();
     const sheet = wb.addWorksheet('الأصناف');
     sheet.columns = [
       { header: 'الكود', key: 'sku', width: 16 },
       { header: 'الاسم', key: 'name', width: 28 },
+      { header: 'المقاس', key: 'batterySize', width: 14 },
       { header: 'الوحدة', key: 'unit', width: 12 },
       { header: 'سعر البيع', key: 'salePrice', width: 14 },
       { header: 'الرصيد', key: 'qty', width: 12 },
     ];
-    items.forEach((product) => {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (listFilter !== 'all') params.set('filter', listFilter);
+    const rows = await api<Product[]>(`/products${params.toString() ? `?${params}` : ''}`);
+    rows.forEach((product) => {
       sheet.addRow({
         sku: product.sku,
         name: product.name,
+        batterySize: product.batterySize || '',
         unit: product.unit,
         salePrice: product.salePrice,
         qty: product.stockBalances.reduce((sum, row) => sum + row.quantity, 0),
@@ -371,12 +329,6 @@ export function ProductsPage() {
     link.href = url;
     link.download = 'products.xlsx';
     link.click();
-  }
-
-  function fieldPayload(values: Record<string, string>) {
-    return fields
-      .map((f) => ({ fieldId: f.id, value: (values[f.id] || '').trim() }))
-      .filter((fv) => fv.value);
   }
 
   async function uploadProductImage(id: string, file: File) {
@@ -407,23 +359,21 @@ export function ProductsPage() {
         body: JSON.stringify({
           sku: createForm.sku.trim(),
           name: createForm.name.trim(),
-          unit: createForm.unit,
+          unit: normalizeUnit(createForm.unit),
           costPrice: 0,
           salePrice: createForm.salePrice === '' ? 0 : createForm.salePrice,
           wholesalePrice: createForm.wholesalePrice === '' ? 0 : createForm.wholesalePrice,
           minStock: createForm.minStock === '' ? 0 : createForm.minStock,
           barcode: createForm.barcode.trim(),
           brand: createForm.brand,
+          batterySize: createForm.batterySize.trim(),
           categoryId: createForm.categoryId || undefined,
-          packUnit: createForm.packUnit,
-          packSize: createForm.packSize === '' ? 1 : createForm.packSize,
-          fieldValues: fieldPayload(createFieldValues),
+          warehouseIds: createForm.warehouseIds,
         }),
       });
       if (pendingImage) await uploadProductImage(created.id, pendingImage);
       setCreateOpen(false);
       setCreateForm(emptyCreate);
-      setCreateFieldValues({});
       setPendingImage(null);
       localStorage.removeItem(DRAFT_KEY);
       toast.success('تم حفظ الصنف');
@@ -438,20 +388,38 @@ export function ProductsPage() {
     setEditForm({
       sku: p.sku,
       name: p.name,
-      unit: p.unit,
+      unit: normalizeUnit(p.unit),
       salePrice: p.salePrice,
       wholesalePrice: p.wholesalePrice || '',
       minStock: p.minStock,
       barcode: p.barcode || '',
       brand: p.brand || '',
+      batterySize: p.batterySize || '',
       categoryId: p.categoryId || '',
-      packUnit: p.packUnit || '',
-      packSize: p.packSize || '',
+      warehouseIds: (p.warehouses || []).map((row) => row.warehouseId),
     });
-    const map: Record<string, string> = {};
-    for (const fv of p.fieldValues) map[fv.fieldId] = fv.value;
-    setEditFieldValues(map);
     setEditOpen(true);
+  }
+
+  async function removeProduct(product: Product) {
+    const ok = await confirm({
+      title: 'حذف الصنف',
+      message: `حذف «${product.name}»؟ متاح فقط لو مفيش عليه فواتير أو حركات مخزون.`,
+      confirmLabel: 'حذف',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/products/${product.id}`, { method: 'DELETE' });
+      if (editing?.id === product.id) {
+        setEditOpen(false);
+        setEditing(null);
+      }
+      toast.success('تم حذف الصنف');
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'تعذر حذف الصنف');
+    }
   }
 
   async function saveEdit() {
@@ -467,16 +435,15 @@ export function ProductsPage() {
         body: JSON.stringify({
           sku: editForm.sku.trim(),
           name: editForm.name.trim(),
-          unit: editForm.unit,
+          unit: normalizeUnit(editForm.unit),
           salePrice: editForm.salePrice === '' ? 0 : editForm.salePrice,
           wholesalePrice: editForm.wholesalePrice === '' ? 0 : editForm.wholesalePrice,
           minStock: editForm.minStock === '' ? 0 : editForm.minStock,
           barcode: editForm.barcode.trim(),
           brand: editForm.brand,
+          batterySize: editForm.batterySize.trim(),
           categoryId: editForm.categoryId || null,
-          packUnit: editForm.packUnit,
-          packSize: editForm.packSize === '' ? 1 : editForm.packSize,
-          fieldValues: fieldPayload(editFieldValues),
+          warehouseIds: editForm.warehouseIds,
         }),
       });
       setEditOpen(false);
@@ -505,15 +472,20 @@ export function ProductsPage() {
     load();
   }
 
-  function openCreate() {
+  async function openCreate() {
     const raw = localStorage.getItem(DRAFT_KEY);
     let restored = false;
     if (raw) {
       try {
-        const parsed = JSON.parse(raw) as { form?: ProductForm; fields?: Record<string, string> };
-        if (parsed.form && (parsed.form.sku || parsed.form.name || parsed.form.barcode)) {
-          setCreateForm({ ...emptyCreate, ...parsed.form });
-          setCreateFieldValues(parsed.fields || {});
+        const parsed = JSON.parse(raw) as { form?: ProductForm };
+        if (parsed.form && (parsed.form.name || parsed.form.barcode)) {
+          const next = await api<{ sku: string }>('/products/next-sku').catch(() => ({ sku: '' }));
+          setCreateForm({
+            ...emptyCreate,
+            ...parsed.form,
+            sku: next.sku || parsed.form.sku || '',
+            unit: normalizeUnit(parsed.form.unit || 'قطعة'),
+          });
           restored = true;
         }
       } catch {
@@ -521,8 +493,13 @@ export function ProductsPage() {
       }
     }
     if (!restored) {
-      setCreateForm(emptyCreate);
-      setCreateFieldValues({});
+      try {
+        const next = await api<{ sku: string }>('/products/next-sku');
+        setCreateForm({ ...emptyCreate, sku: next.sku });
+      } catch {
+        setCreateForm(emptyCreate);
+        toast.error('تعذر توليد كود الصنف');
+      }
     } else toast.info('تم استرجاع المسودة المحفوظة تلقائيًا');
     setCreateOpen(true);
   }
@@ -618,10 +595,10 @@ export function ProductsPage() {
           columns={productColumns.columns}
           onToggleColumn={productColumns.toggle}
         />
-        {visible.length === 0 ? <Empty text="لا أصناف مطابقة" hint="غيّر البحث أو الفلتر" /> : viewMode === 'cards' ? (
+        {items.length === 0 ? <Empty text="لا أصناف مطابقة" hint="غيّر البحث أو الفلتر" /> : viewMode === 'cards' ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {pager.slice.map((product) => {
+              {items.map((product) => {
                 const qty = product.stockBalances.reduce((sum, row) => sum + row.quantity, 0);
                 const low = product.minStock > 0 && qty <= product.minStock;
                 return (
@@ -631,7 +608,7 @@ export function ProductsPage() {
                       <div className="min-w-0 flex-1">
                         <div className="font-mono text-[11px] font-bold text-brand-700" dir="ltr">{product.sku}</div>
                         <div className="mt-0.5 line-clamp-2 font-bold leading-6 text-slate-900">{product.name}</div>
-                        <div className="text-xs text-muted">{product.category?.name || product.brand || 'بدون تصنيف'}</div>
+                        <div className="text-xs text-muted">{[product.batterySize, product.category?.name].filter(Boolean).join(' · ') || 'بدون مقاس'}</div>
                       </div>
                     </div>
                     <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-sm">
@@ -642,7 +619,7 @@ export function ProductsPage() {
                 );
               })}
             </div>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         ) : (
           <>
@@ -653,25 +630,27 @@ export function ProductsPage() {
                 {productColumns.visible('sku') && <Th>الكود</Th>}
                 {productColumns.visible('barcode') && <Th>الباركود</Th>}
                 {productColumns.visible('name') && <Th>الاسم</Th>}
+                {productColumns.visible('batterySize') && <Th>المقاس</Th>}
                 {productColumns.visible('category') && <Th>القسم</Th>}
                 {productColumns.visible('cost') && <Th>سعر الشراء</Th>}
                 {productColumns.visible('margin') && <Th>نسبة الربح</Th>}
                 {productColumns.visible('sale') && <Th>سعر البيع</Th>}
                 {productColumns.visible('min') && <Th>حد الطلب</Th>}
-                {fields.slice(0, 3).map((field) => productColumns.visible(`field-${field.id}`) && <Th key={field.id}>{field.label}</Th>)}
                 {productColumns.visible('qty') && <Th>الرصيد</Th>}
               </tr>
             </thead>
             <tbody>
-              {pager.slice.map((p) => {
+              {items.map((p) => {
                 const qty = p.stockBalances.reduce((s, b) => s + b.quantity, 0);
                 const low = p.minStock > 0 && qty <= p.minStock;
-                const valueMap = Object.fromEntries(p.fieldValues.map((fv) => [fv.fieldId, fv.value]));
                 const margin = p.costPrice > 0 ? `${Math.round(((p.salePrice - p.costPrice) / p.costPrice) * 100)}%` : '—';
                 return (
                   <tr key={p.id}>
                     <Td>
-                      <IconAction label="تعديل" onClick={() => openEdit(p)}><Pencil size={14} /></IconAction>
+                      <div className="flex items-center gap-0.5">
+                        <IconAction label="تعديل" onClick={() => openEdit(p)}><Pencil size={14} /></IconAction>
+                        <IconAction label="حذف" danger onClick={() => removeProduct(p)}><Trash2 size={14} /></IconAction>
+                      </div>
                     </Td>
                     {productColumns.visible('sku') && <Td><span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700" dir="ltr">{p.sku}</span></Td>}
                     {productColumns.visible('barcode') && <Td><span className="font-mono text-xs text-slate-500" dir="ltr">{p.barcode || '—'}</span></Td>}
@@ -684,20 +663,18 @@ export function ProductsPage() {
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold">
                               <span className={`h-1.5 w-1.5 rounded-full ${low ? 'bg-rose-500' : 'bg-emerald-500'}`} />
                               <span className={low ? 'text-rose-600' : 'text-emerald-700'}>{low ? 'تحت حد الطلب' : 'متوفر'}</span>
-                              <span className="text-muted">· {p.brand || p.unit}</span>
+                              <span className="text-muted">· {p.batterySize || p.unit}</span>
                             </div>
                           </div>
                         </div>
                       </Td>
                     )}
-                    {productColumns.visible('category') && <Td>{p.category?.name ? <Badge tone="brand">{p.category.name}</Badge> : <span className="text-muted">{p.brand || '—'}</span>}</Td>}
+                    {productColumns.visible('batterySize') && <Td>{p.batterySize ? <Badge tone="slate">{p.batterySize}</Badge> : <span className="text-muted">—</span>}</Td>}
+                    {productColumns.visible('category') && <Td>{p.category?.name ? <Badge tone="brand">{p.category.name}</Badge> : <span className="text-muted">—</span>}</Td>}
                     {productColumns.visible('cost') && <Td className="whitespace-nowrap text-slate-600">{formatMoney(p.costPrice)}</Td>}
                     {productColumns.visible('margin') && <Td><Badge tone={p.costPrice > 0 && p.salePrice < p.costPrice ? 'rose' : 'emerald'}>{margin}</Badge></Td>}
                     {productColumns.visible('sale') && <Td className="whitespace-nowrap font-extrabold text-slate-900">{formatMoney(p.salePrice)}</Td>}
                     {productColumns.visible('min') && <Td className="text-slate-500">{p.minStock || '—'}</Td>}
-                    {fields.slice(0, 3).map((field) => productColumns.visible(`field-${field.id}`) && (
-                      <Td key={field.id}>{valueMap[field.id] || '—'}</Td>
-                    ))}
                     {productColumns.visible('qty') && (
                       <Td>
                         <div className="min-w-[6rem]">
@@ -715,7 +692,7 @@ export function ProductsPage() {
               })}
             </tbody>
           </Table>
-          <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+          <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         )}
       </Card>
@@ -732,12 +709,8 @@ export function ProductsPage() {
           form={createForm}
           setForm={setCreateForm}
           issues={productIssues(createForm, items)}
-          brands={brands}
-          units={units}
           categories={categories}
-          fields={fields}
-          fieldValues={createFieldValues}
-          setFieldValues={setCreateFieldValues}
+          warehouses={warehouses}
           onAddCategory={addCategory}
           onSubmit={saveCreate}
           submitLabel="حفظ الصنف"
@@ -776,12 +749,8 @@ export function ProductsPage() {
             form={editForm}
             setForm={setEditForm}
             issues={productIssues(editForm, items, editing.id, editing.costPrice)}
-            brands={brands}
-            units={units}
             categories={categories}
-            fields={fields}
-            fieldValues={editFieldValues}
-            setFieldValues={setEditFieldValues}
+            warehouses={warehouses}
             costPrice={editing.costPrice}
             onAddCategory={async (name) => {
               const id = await addCategory(name);
@@ -791,6 +760,12 @@ export function ProductsPage() {
             onSubmit={saveEdit}
             submitLabel="حفظ التعديلات"
           />
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <Button type="button" variant="danger" onClick={() => removeProduct(editing)}>
+              <Trash2 size={14} /> حذف الصنف
+            </Button>
+            <p className="mt-2 text-xs text-muted">الحذف يتاح فقط لو الصنف من غير فواتير أو حركات مخزون.</p>
+          </div>
           </>
         )}
       </Modal>

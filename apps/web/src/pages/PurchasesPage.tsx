@@ -1,22 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Printer, Eye, Trash2, Pencil, ShoppingBag } from 'lucide-react';
-import ExcelJS from 'exceljs';
+import { loadExcel } from '../lib/excel';
 import { api, formatDate, formatMoney, initialQuery } from '../lib/api';
-import { dueTone } from '../lib/due';
 import { DueAmount } from '../components/DueAmount';
-import { AddLineButton, EditorErrors, EditorSection, InvoiceEditor, LineCard, SummaryRow } from '../components/InvoiceEditor';
+import { AddLineButton, EditorErrors, EditorSection, InvoiceEditor, LineCard, PriceHint, SummaryRow } from '../components/InvoiceEditor';
+import { ProductPicker } from '../components/ProductPicker';
+import { productsForWarehouse } from '../lib/productWarehouse';
+import { TenderEditor, type PayMethodOption, type TenderPart } from '../components/TenderEditor';
 import { useConfirm, useToast } from '../lib/feedback';
-import { usePagedList } from '../lib/paging';
 import { useColumns } from '../lib/columns';
 import { IconAction, ListBar } from '../components/ListBar';
+import { InvoicePrint } from '../components/InvoicePrint';
 import {
-  Button, Card, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, PrintHeader, Select, StatusBadge, Table, Td, Th, todayIso,
+  Button, Card, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, Select, StatusBadge, Table, Td, Th, todayIso,
 } from '../components/ui';
 
 type Party = { id: string; name: string };
-type Product = { id: string; name: string; sku: string; costPrice: number };
-type Account = { id: string; name: string; balance?: number };
+type Product = { id: string; name: string; sku: string; costPrice: number; warehouses?: { warehouseId: string }[]; barcode?: string | null };
+const emptyPart = (): TenderPart => ({ methodId: '', amount: '' });
 type Line = {
+  id?: string;
   productId: string;
   quantity: number | '';
   unitCost: number | '';
@@ -38,6 +41,7 @@ type Invoice = {
   supplier: { id: string; name: string };
   warehouse: { id: string; name: string };
   lines: {
+    id: string;
     productId: string;
     quantity: number;
     discount?: number;
@@ -47,6 +51,9 @@ type Invoice = {
     total: number;
     product: { name: string; sku: string };
   }[];
+  payments?: { id: string; paymentMethod: string; amount: number }[];
+  scrapAmount?: number;
+  scrapSale?: { id: string; number: string; withWater: boolean; waterPercent: number; grossKg: number; netKg: number; priceKg: number; amount: number; notes?: string | null } | null;
 };
 
 const emptyLine = (): Line => ({
@@ -74,10 +81,15 @@ export function PurchasesPage() {
   const confirm = useConfirm();
   const toast = useToast();
   const [items, setItems] = useState<Invoice[]>([]);
+  const [listPage, setListPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState({ count: 0, total: 0, paid: 0, due: 0, red: 0, yellow: 0, green: 0 });
+  const requestKey = useRef('');
   const [suppliers, setSuppliers] = useState<Party[]>([]);
   const [warehouses, setWarehouses] = useState<Party[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [methods, setMethods] = useState<PayMethodOption[]>([]);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<Invoice | null>(null);
   const [search, setSearch] = useState(initialQuery);
@@ -88,9 +100,7 @@ export function PurchasesPage() {
     warehouseId: '',
     discount: '' as number | '',
     tax: '' as number | '',
-    paidAmount: '' as number | '',
-    cashAccountId: '',
-    paymentMethod: 'CASH',
+    payments: [emptyPart()] as TenderPart[],
     notes: '',
     confirm: true,
   });
@@ -98,54 +108,58 @@ export function PurchasesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [triedSave, setTriedSave] = useState(false);
+  const [priceHints, setPriceHints] = useState<Record<string, { lastSupplier: number | null; lastSale: number | null }>>({});
 
-  async function load() {
-    const [inv, s, w, p, a] = await Promise.all([
-      api<Invoice[]>('/purchases'),
+  async function loadLookups() {
+    const [s, w, p, m] = await Promise.all([
       api<Party[]>('/suppliers'),
       api<Party[]>('/warehouses'),
       api<Product[]>('/products'),
-      api<Account[]>('/cash/accounts'),
+      api<PayMethodOption[]>('/cash/methods'),
     ]);
-    setItems(inv);
     setSuppliers(s);
     setWarehouses(w);
     setProducts(p);
-    setAccounts(a);
+    setMethods(m);
   }
 
-  useEffect(() => { load(); }, []);
+  async function load() {
+    const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
+    if (search.trim()) params.set('q', search.trim());
+    if (status === 'due') params.set('due', '1');
+    else if (status !== 'all') params.set('status', status);
+    const inv = await api<{ items: Invoice[]; total: number; summary: typeof summary }>(`/purchases?${params}`);
+    setItems(inv.items);
+    setTotal(inv.total);
+    setSummary(inv.summary);
+  }
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((inv) => {
-      if (status === 'due' && owed(inv) <= 0.009) return false;
-      if (status !== 'all' && status !== 'due' && inv.status !== status) return false;
-      if (!q) return true;
-      return [inv.number, inv.supplier.name, inv.warehouse.name, inv.status].some((x) => x.toLowerCase().includes(q));
-    });
-  }, [items, search, status]);
+  useEffect(() => { loadLookups().catch(() => undefined); }, []);
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (form.supplierId) params.set('supplierId', form.supplierId);
+    if (editingId) params.set('excludeInvoiceId', editingId);
+    api<{ productId: string; lastSupplier: number | null; lastSale: number | null }[]>(`/purchases/price-hints?${params}`)
+      .then((rows) => {
+        const map: Record<string, { lastSupplier: number | null; lastSale: number | null }> = {};
+        rows.forEach((row) => { map[row.productId] = row; });
+        setPriceHints(map);
+      })
+      .catch(() => setPriceHints({}));
+  }, [form.supplierId, editingId]);
+  useEffect(() => { setListPage(1); }, [search, status, pageSize]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { load().catch(() => undefined); }, 200);
+    return () => window.clearTimeout(timer);
+  }, [listPage, pageSize, search, status]);
 
-  const pager = usePagedList(filtered, `${search}:${status}`);
-  const dueCounts = useMemo(() => {
-    const counts = { red: 0, yellow: 0, green: 0 };
-    for (const inv of items) {
-      if (inv.status === 'CANCELLED') continue;
-      const tone = dueTone(inv.invoiceDate, inv.total - inv.paidAmount);
-      if (tone === 'red' || tone === 'yellow' || tone === 'green') counts[tone] += 1;
-    }
-    return counts;
-  }, [items]);
+  const filtered = items;
+  const dueCounts = { red: summary.red, yellow: summary.yellow, green: summary.green };
   const formDueDate = (editingId ? items.find((row) => row.id === editingId)?.invoiceDate : '') || todayIso();
-  const stats = useMemo(() => {
-    const live = items.filter((inv) => inv.status !== 'CANCELLED');
-    return {
-      count: items.length,
-      total: live.reduce((sum, inv) => sum + inv.total, 0),
-      paid: live.reduce((sum, inv) => sum + inv.paidAmount, 0),
-      due: live.reduce((sum, inv) => sum + owed(inv), 0),
-    };
-  }, [items]);
+  const stats = summary;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const pageFrom = total === 0 ? 0 : (listPage - 1) * pageSize + 1;
+  const pageTo = Math.min(listPage * pageSize, total);
   const purchaseColumns = useColumns('m5azen.cols.purchases', [
     { id: 'number', label: 'الرقم' },
     { id: 'supplier', label: 'المورد' },
@@ -180,8 +194,10 @@ export function PurchasesPage() {
   const afterDiscount = linesTotal - num(form.discount);
   const taxPercent = num(form.tax);
   const taxAmount = Math.round(afterDiscount * taxPercent * 100) / 10000;
-  const grand = afterDiscount + taxAmount;
-  const remaining = Math.max(0, grand - num(form.paidAmount));
+  const grossTotal = afterDiscount + taxAmount;
+  const grand = Math.round(grossTotal * 100) / 100;
+  const paidNow = form.payments.reduce((sum, part) => sum + num(part.amount), 0);
+  const remaining = Math.max(0, grand - paidNow);
   const filledLines = lines.filter((l) => l.productId);
   const badLine = (l: Line) => !!l.productId && !(num(l.quantity) > 0);
   const formErrors = [
@@ -189,8 +205,8 @@ export function PurchasesPage() {
     !form.warehouseId && 'اختر المخزن',
     !filledLines.length && 'أضف صنفًا واحدًا على الأقل',
     lines.some(badLine) && 'كل بند لازم يكون له كمية أكبر من صفر',
-    num(form.paidAmount) > grand + 0.009 && 'المدفوع أكبر من إجمالي الفاتورة',
-    form.confirm && num(form.paidAmount) > 0 && !form.cashAccountId && 'اختر حساب الخزنة للمبلغ المدفوع',
+    paidNow > grand + 0.009 && 'المدفوع أكبر من إجمالي الفاتورة',
+    form.confirm && form.payments.some((part) => num(part.amount) > 0 && !part.methodId) && 'اختر طريقة الدفع لكل جزء',
   ].filter(Boolean) as string[];
 
   async function save() {
@@ -198,14 +214,21 @@ export function PurchasesPage() {
     if (formErrors.length) return;
     setSaving(true);
     try {
+      if (!editingId && !requestKey.current) requestKey.current = crypto.randomUUID();
       await api(editingId ? `/purchases/${editingId}` : '/purchases', {
         method: editingId ? 'PATCH' : 'POST',
+        headers: editingId ? undefined : { 'x-idempotency-key': requestKey.current },
         body: JSON.stringify({
-          ...form,
+          supplierId: form.supplierId,
+          warehouseId: form.warehouseId,
           discount: num(form.discount),
           tax: taxPercent,
-          paidAmount: num(form.paidAmount),
+          notes: form.notes || undefined,
+          confirm: form.confirm,
+          scrap: null,
+          payments: form.payments.filter((part) => num(part.amount) > 0).map((part) => ({ id: part.id, methodId: part.methodId, amount: num(part.amount) })),
           lines: filledLines.map((l) => ({
+            id: l.id,
             productId: l.productId,
             quantity: num(l.quantity),
             unitCost: num(l.unitCost),
@@ -215,13 +238,13 @@ export function PurchasesPage() {
           })),
         }),
       });
+      requestKey.current = '';
       toast.success(editingId ? 'تم تعديل الفاتورة' : 'تم حفظ الفاتورة');
       setEditingId(null);
       setOpen(false);
       setTriedSave(false);
       setForm({
-        supplierId: '', warehouseId: '', discount: '', tax: '', paidAmount: '',
-        cashAccountId: '', paymentMethod: 'CASH', notes: '', confirm: true,
+        supplierId: '', warehouseId: '', discount: '', tax: '', payments: [emptyPart()], notes: '', confirm: true,
       });
       setLines([emptyLine()]);
       load();
@@ -245,13 +268,14 @@ export function PurchasesPage() {
       warehouseId: inv.warehouse.id,
       discount: inv.discount,
       tax: inv.subtotal - inv.discount > 0 ? Math.round((inv.tax / (inv.subtotal - inv.discount)) * 10000) / 100 : 0,
-      paidAmount: inv.paidAmount,
-      cashAccountId: accounts[0]?.id || '',
-      paymentMethod: 'CASH',
+      payments: inv.payments?.length
+        ? inv.payments.map((payment) => ({ id: payment.id, methodId: payment.paymentMethod, amount: payment.amount }))
+        : [emptyPart()],
       notes: '',
       confirm: true,
     });
     setLines(inv.lines.map((l) => ({
+      id: l.id,
       productId: l.productId,
       quantity: l.quantity,
       unitCost: l.unitCost,
@@ -285,18 +309,23 @@ export function PurchasesPage() {
     setEditingId(null);
     setTriedSave(false);
     setForm({
-      supplierId: '', warehouseId: warehouses.length === 1 ? warehouses[0].id : '', discount: '', tax: '', paidAmount: '',
-      cashAccountId: accounts[0]?.id || '', paymentMethod: 'CASH', notes: '', confirm: true,
+      supplierId: '', warehouseId: warehouses.length === 1 ? warehouses[0].id : '', discount: '', tax: '', payments: [emptyPart()], notes: '', confirm: true,
     });
     setLines([emptyLine()]);
     setOpen(true);
   }
 
   async function exportRows() {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('q', search.trim());
+    if (status === 'due') params.set('due', '1');
+    else if (status !== 'all') params.set('status', status);
+    const rows = await api<Invoice[]>(`/purchases${params.toString() ? `?${params}` : ''}`);
+    const ExcelJS = await loadExcel();
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('المشتريات');
     sheet.addRow(['الرقم', 'المورد', 'المخزن', 'التاريخ', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة']);
-    filtered.forEach((inv) => sheet.addRow([inv.number, inv.supplier.name, inv.warehouse.name, formatDate(inv.invoiceDate), inv.total, inv.paidAmount, owed(inv), inv.status]));
+    rows.forEach((inv) => sheet.addRow([inv.number, inv.supplier.name, inv.warehouse.name, formatDate(inv.invoiceDate), inv.total, inv.paidAmount, owed(inv), inv.status]));
     const buffer = await workbook.xlsx.writeBuffer();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([buffer]));
@@ -359,7 +388,7 @@ export function PurchasesPage() {
         {filtered.length === 0 ? <Empty text="لا توجد فواتير مطابقة" hint="غيّر البحث أو حالة الفاتورة" /> : listView === 'cards' ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {pager.slice.map((inv) => (
+              {items.map((inv) => (
                 <div key={inv.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -385,7 +414,7 @@ export function PurchasesPage() {
                 </div>
               ))}
             </div>
-            <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+            <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         ) : (
           <>
@@ -404,7 +433,7 @@ export function PurchasesPage() {
               </tr>
             </thead>
             <tbody>
-              {pager.slice.map((inv) => (
+              {items.map((inv) => (
                 <tr key={inv.id} className={`status-${inv.status}`}>
                   {purchaseColumns.visible('status') && <Td><StatusBadge status={inv.status} /></Td>}
                   {purchaseColumns.visible('due') && <Td><DueAmount date={inv.invoiceDate} remaining={owed(inv)} /></Td>}
@@ -426,7 +455,7 @@ export function PurchasesPage() {
               ))}
             </tbody>
           </Table>
-          <Pager page={pager.page} pages={pager.pages} total={pager.total} from={pager.from} to={pager.to} pageSize={pager.pageSize} onPageSize={pager.setPageSize} onPage={pager.setPage} />
+          <Pager page={listPage} pages={pageCount} total={total} from={pageFrom} to={pageTo} pageSize={pageSize} onPageSize={setPageSize} onPage={setListPage} />
           </>
         )}
       </Card>
@@ -451,40 +480,23 @@ export function PurchasesPage() {
                 <NumberInput value={form.tax} onValueChange={(v) => setForm({ ...form, tax: v })} />
               </div>
             </div>
-            <div>
+            <div className="flex items-center justify-between gap-2">
               <Label>المدفوع الآن</Label>
-              <div className="flex gap-2">
-                <NumberInput value={form.paidAmount} onValueChange={(v) => setForm({ ...form, paidAmount: v })} />
-                <button type="button" className="shrink-0 rounded-xl border border-brand-200 bg-brand-50 px-3 text-xs font-bold text-brand-700 hover:bg-brand-100" onClick={() => setForm({ ...form, paidAmount: Math.round(grand * 100) / 100 })}>كامل</button>
-              </div>
+              <button
+                type="button"
+                className="shrink-0 rounded-xl border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100"
+                onClick={() => setForm({
+                  ...form,
+                  payments: [{
+                    methodId: form.payments[0]?.methodId || methods.find((method) => method.kind === 'IMMEDIATE')?.id || methods[0]?.id || '',
+                    amount: Math.round(grand * 100) / 100,
+                  }],
+                })}
+              >
+                كامل
+              </button>
             </div>
-            {num(form.paidAmount) > 0 && (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label>الخزنة / البنك</Label>
-                  <Select value={form.cashAccountId} onChange={(e) => setForm({ ...form, cashAccountId: e.target.value })}>
-                    <option value="">اختر الحساب</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}{typeof a.balance === 'number' ? ` (${formatMoney(a.balance)})` : ''}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <div>
-                  <Label>طريقة الدفع</Label>
-                  <Select value={form.paymentMethod} onChange={(e) => setForm({ ...form, paymentMethod: e.target.value })}>
-                    <option value="CASH">نقدي</option>
-                    <option value="BANK_TRANSFER">تحويل بنكي</option>
-                    <option value="CHECK">شيك</option>
-                    <option value="CARD">بطاقة</option>
-                    <option value="INSTAPAY">إنستاباي</option>
-                    <option value="OTHER">أخرى</option>
-                  </Select>
-                </div>
-                <p className="col-span-2 text-xs text-muted">لو رصيد الخزنة مش كفاية هيتسجل بالسالب</p>
-              </div>
-            )}
+            <TenderEditor methods={methods} parts={form.payments} onChange={(payments) => setForm({ ...form, payments })} />
             <div>
               <Label>ملاحظات</Label>
               <Input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="رقم فاتورة المورد مثلًا" />
@@ -494,7 +506,7 @@ export function PurchasesPage() {
               <SummaryRow label="خصم الفاتورة" value={formatMoney(num(form.discount))} />
               <SummaryRow label={`الضريبة (${taxPercent}%)`} value={formatMoney(taxAmount)} />
               <SummaryRow label="الإجمالي" value={formatMoney(grand)} strong />
-              <SummaryRow label="المدفوع" value={formatMoney(num(form.paidAmount))} />
+              <SummaryRow label="المدفوع" value={formatMoney(paidNow)} />
               <div className="flex items-center justify-between rounded-xl bg-white px-3 py-2 font-bold text-slate-900">
                 <span>المتبقي</span>
                 <DueAmount date={formDueDate} remaining={remaining} />
@@ -544,10 +556,24 @@ export function PurchasesPage() {
                 <div className="grid gap-2 sm:grid-cols-12">
                   <div className="sm:col-span-6">
                     <Label>الصنف</Label>
-                    <Select value={l.productId} onChange={(e) => updateLine(i, { productId: e.target.value })}>
-                      <option value="">اختر الصنف</option>
-                      {products.map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
-                    </Select>
+                    <ProductPicker
+                      products={productsForWarehouse(products, form.warehouseId, lines.map((line) => line.productId)).map((product) => ({
+                        id: product.id,
+                        name: product.name,
+                        sku: product.sku,
+                        barcode: product.barcode,
+                      }))}
+                      value={l.productId}
+                      disabled={!form.warehouseId}
+                      placeholder={form.warehouseId ? 'اكتب اسم الصنف' : 'اختر المخزن أولاً'}
+                      onChange={(productId) => updateLine(i, { productId })}
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <PriceHint label="آخر شراء من المورد" value={l.productId ? priceHints[l.productId]?.lastSupplier : null} />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <PriceHint label="آخر سعر بيع" value={l.productId ? priceHints[l.productId]?.lastSale : null} />
                   </div>
                   <div className="sm:col-span-2">
                     <Label>الكمية</Label>
@@ -578,64 +604,38 @@ export function PurchasesPage() {
 
       <Modal open={!!view} onClose={() => setView(null)} title={`فاتورة ${view?.number || ''}`} wide>
         {view && (
-          <div>
-            <PrintHeader title={`فاتورة شراء ${view.number}`} subtitle={view.supplier.name} />
-            <div className="mb-4 overflow-hidden rounded-2xl bg-brand-900 px-5 py-4 text-white no-print">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs text-brand-200">فاتورة شراء</div>
-                  <div className="text-2xl font-extrabold">{view.number}</div>
-                  <div className="mt-1 text-sm text-brand-100">{view.supplier.name} · {view.warehouse.name} · {formatDate(view.invoiceDate)}</div>
-                </div>
-                <StatusBadge status={view.status} />
-              </div>
-              <div className="mt-4 grid gap-3 border-t border-white/10 pt-3 sm:grid-cols-3">
-                <div><div className="text-[11px] text-brand-200">الإجمالي</div><div className="text-lg font-extrabold">{formatMoney(view.total)}</div></div>
-                <div><div className="text-[11px] text-brand-200">المدفوع</div><div className="text-lg font-extrabold">{formatMoney(view.paidAmount)}</div></div>
-                <div><div className="text-[11px] text-brand-200">المتبقي</div><div className="mt-1 inline-flex rounded-xl bg-white px-2 py-1">{view.status === 'CANCELLED' ? <span className="font-bold text-emerald-700">{formatMoney(0)}</span> : <DueAmount date={view.invoiceDate} remaining={owed(view)} />}</div></div>
-              </div>
-            </div>
-            <div className="mb-4 flex justify-end gap-2 no-print">
-              <Button variant="secondary" onClick={() => window.print()}><Printer size={14} /> طباعة / PDF</Button>
-              <Button variant="secondary" onClick={() => editInvoice(view)}><Pencil size={14} /> تعديل</Button>
-              <Button variant="danger" onClick={() => removeInvoice(view.id)}><Trash2 size={14} /> حذف</Button>
-            </div>
-            <Table>
-              <thead>
-                <tr>
-                  <Th>الصنف</Th>
-                  <Th>كمية</Th>
-                  <Th>تكلفة</Th>
-                  <Th>تشغيلة</Th>
-                  <Th>صلاحية</Th>
-                  <Th>الإجمالي</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.lines.map((l, i) => (
-                  <tr key={i}>
-                    <Td>{l.product.name}</Td>
-                    <Td>{l.quantity}</Td>
-                    <Td>{formatMoney(l.unitCost)}</Td>
-                    <Td>{l.batchNumber || '—'}</Td>
-                    <Td>{l.expiryDate ? formatDate(l.expiryDate) : '—'}</Td>
-                    <Td>{formatMoney(l.total)}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-            <div className="mt-4 space-y-1 text-sm">
-              <div className="flex justify-between"><span>المدفوع</span><span>{formatMoney(view.paidAmount)}</span></div>
-              <div className="flex justify-between font-bold">
-                <span>المتبقي</span>
-                {view.status === 'CANCELLED' ? <span>{formatMoney(0)}</span> : <DueAmount date={view.invoiceDate} remaining={view.total - view.paidAmount} />}
-              </div>
-              <div className="flex justify-between text-lg font-extrabold">
-                <span>الإجمالي</span>
-                <span>{formatMoney(view.total)}</span>
-              </div>
-            </div>
-          </div>
+          <InvoicePrint
+            kind="purchase"
+            number={view.number}
+            status={view.status}
+            date={view.invoiceDate}
+            partyLabel="المورد"
+            partyName={view.supplier.name}
+            warehouseName={view.warehouse.name}
+            lines={view.lines.map((l) => ({
+              name: l.product.name,
+              sku: l.product.sku,
+              quantity: l.quantity,
+              unitPrice: l.unitCost,
+              total: l.total,
+              meta: [l.batchNumber ? `تشغيلة ${l.batchNumber}` : '', l.expiryDate ? `صلاحية ${formatDate(l.expiryDate)}` : ''].filter(Boolean).join(' · ') || undefined,
+            }))}
+            subtotal={view.subtotal}
+            discount={view.discount}
+            tax={view.tax}
+            total={view.total}
+            paidAmount={view.paidAmount}
+            remaining={view.status === 'CANCELLED' ? 0 : Math.max(0, view.total - view.paidAmount)}
+            notes={view.scrapSale
+              ? `خردة مخصومة ${view.scrapSale.number} · ${view.scrapSale.netKg} كجم${view.scrapSale.withWater ? ` (قائم ${view.scrapSale.grossKg} − ${view.scrapSale.waterPercent}% مياه)` : ''} × ${formatMoney(view.scrapSale.priceKg)} = − ${formatMoney(view.scrapSale.amount)}`
+              : undefined}
+            actions={(
+              <>
+                <Button variant="secondary" onClick={() => editInvoice(view)}><Pencil size={14} /> تعديل</Button>
+                <Button variant="danger" onClick={() => removeInvoice(view.id)}><Trash2 size={14} /> حذف</Button>
+              </>
+            )}
+          />
         )}
       </Modal>
     </div>
