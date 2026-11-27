@@ -185,9 +185,15 @@ export class ReconciliationService {
       if (toCents(delta) !== 0) {
         issues.push({
           code: 'CASH_OPS_VS_GL',
-          severity: 'info',
-          message: `خزنة ${account.cashAccount?.code}: فرق تشغيلي مقابل GL (متوقع إن لم يُرحَّل التاريخ بالكامل)`,
-          detail: { operational: op, glNet, delta },
+          severity: 'warn',
+          message: `خزنة ${account.cashAccount?.code}: رصيد تشغيلي ${op} ≠ دليل الحسابات ${glNet}`,
+          detail: {
+            cashAccountId: account.cashAccountId,
+            glAccountCode: account.code,
+            operational: op,
+            glNet,
+            delta,
+          },
         });
       }
     }
@@ -619,6 +625,14 @@ export class ReconciliationService {
       AccountingEvent.PURCHASE_PAYMENT,
       AccountingEvent.EXPENSE_CREATE,
       AccountingEvent.DEPRECIATION,
+      AccountingEvent.CASH_TXN_IN,
+      AccountingEvent.CASH_TXN_OUT,
+      AccountingEvent.CASH_TRANSFER,
+      AccountingEvent.CHECK_RECEIVE_IN,
+      AccountingEvent.CHECK_ISSUE_OUT,
+      AccountingEvent.CHECK_CLEAR_IN,
+      AccountingEvent.CHECK_CLEAR_OUT,
+      AccountingEvent.PAYROLL_PAYMENT,
     ];
     const mappings = await this.prisma.accountMapping.findMany({
       where: { event: { in: requiredEvents } },

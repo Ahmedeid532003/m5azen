@@ -140,16 +140,7 @@ export class FinanceService {
         data: { balance: { decrement: data.amount } },
       });
       const category = await tx.expenseCategory.findUnique({ where: { id: data.categoryId } });
-      await tx.cashTransaction.create({
-        data: {
-          accountId,
-          direction: 'OUT',
-          amount: data.amount,
-          description: `مصروف${category ? `: ${category.name}` : ''}${data.notes ? ` - ${data.notes}` : ''}`,
-          paymentMethod,
-        },
-      });
-      return tx.expense.create({
+      const expense = await tx.expense.create({
         data: {
           categoryId: data.categoryId,
           accountId,
@@ -161,6 +152,17 @@ export class FinanceService {
         },
         include: { category: true, account: true },
       });
+      await tx.cashTransaction.create({
+        data: {
+          accountId,
+          direction: 'OUT',
+          amount: data.amount,
+          description: `مصروف${category ? `: ${category.name}` : ''}${data.notes ? ` - ${data.notes}` : ''}`,
+          paymentMethod,
+          reference: expense.id,
+        },
+      });
+      return expense;
     }).then(async (expense) => {
       try {
         await this.posting.postExpense(expense.id);

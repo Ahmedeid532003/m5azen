@@ -152,12 +152,26 @@ export class PostingService {
       return null;
     }
 
-    const gl = await this.prisma.account.findFirst({
+    let gl = await this.prisma.account.findFirst({
       where: { cashAccountId, isActive: true, isPostable: true },
     });
+    if (!gl) {
+      // اربط الخزنة بالدليل تلقائيًا قبل الترحيل عشان كل حركة تسمع في القيود
+      const cash = await this.prisma.cashAccount.findUnique({ where: { id: cashAccountId } });
+      if (cash) {
+        try {
+          const { ensureCashAccountGlLink } = await import('./cash-gl-link');
+          const linked = await ensureCashAccountGlLink(this.prisma, cash, { openingBalance: 0 });
+          gl = linked;
+        } catch {
+          /* fall through */
+        }
+      }
+    }
     if (gl) return gl.id;
-    if (line.accountId) return line.accountId;
-    if (line.isRequired) throw new BadRequestException('حساب الخزنة مش مربوط بدليل الحسابات');
+    if (line.isRequired) {
+      throw new BadRequestException('حساب الخزنة مش مربوط بدليل الحسابات — اعمل تهيئة الدليل أو اربط الخزنة من الحسابات');
+    }
     return null;
   }
 

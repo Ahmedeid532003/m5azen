@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, RefreshCw } from 'lucide-react';
-import { api, formatDate } from '../../lib/api';
+import { api, formatDate, formatMoney } from '../../lib/api';
 import {
-  Badge, Button, Card, CardHeader, Empty, ErrorState, PageSkeleton, StatCard,
+  Badge, Button, Card, CardHeader, Empty, ErrorState, PageSkeleton, StatCard, Table, Td, Th,
 } from '../../components/ui';
 
 type Issue = {
@@ -10,6 +10,14 @@ type Issue = {
   severity: 'error' | 'warn' | 'info';
   message: string;
   detail?: unknown;
+};
+
+type CashCompareRow = {
+  cashAccountId: string;
+  cashCode: string;
+  operational: number;
+  glNet: number;
+  delta: number;
 };
 
 type AuditReport = {
@@ -25,9 +33,12 @@ type AuditReport = {
     salesMissingGl?: number;
     purchasesMissingGl?: number;
     missingMappings?: number;
+    cashAccountsMismatched?: number;
   };
   issues: Issue[];
   assumptions?: string[];
+  cashCompare?: CashCompareRow[];
+  mismatchedCash?: CashCompareRow[];
 };
 
 const SEV: Record<Issue['severity'], { label: string; tone: 'rose' | 'amber' | 'sky'; title: string }> = {
@@ -120,7 +131,7 @@ export function ControlCenterPanel() {
               : 'في مشاكل تحتاج تدخل — ركّز على الأخطاء الحقيقية أولًا'}
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <StatCard label="أخطاء" value={String(report.summary.errorCount)} icon={AlertTriangle} tone="rose" />
             <StatCard label="تنبيهات" value={String(report.summary.warnCount)} icon={AlertTriangle} tone="amber" />
             <StatCard label="معلومات" value={String(report.summary.infoCount)} icon={Info} tone="sky" />
@@ -130,7 +141,45 @@ export function ControlCenterPanel() {
               icon={report.summary.trialBalanceBalanced ? CheckCircle2 : AlertTriangle}
               tone={report.summary.trialBalanceBalanced ? 'emerald' : 'rose'}
             />
+            <StatCard
+              label="فروق الخزن"
+              value={String(report.summary.cashAccountsMismatched || report.mismatchedCash?.length || 0)}
+              icon={AlertTriangle}
+              tone={(report.summary.cashAccountsMismatched || report.mismatchedCash?.length) ? 'amber' : 'emerald'}
+            />
           </div>
+
+          {!!report.cashCompare?.length && (
+            <Card>
+              <CardHeader
+                title="مطابقة الخزنة مع دليل الحسابات"
+                subtitle="الرصيد التشغيلي مقابل صافي قيود الدليل المربوط بكل خزنة"
+                icon={ShieldAlert}
+              />
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>الخزنة</Th>
+                    <Th>تشغيلي</Th>
+                    <Th>الدليل</Th>
+                    <Th>الفرق</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.cashCompare.map((row) => (
+                    <tr key={row.cashAccountId} className={Math.abs(row.delta) > 0.005 ? 'row-credit' : ''}>
+                      <Td className="font-bold">{row.cashCode}</Td>
+                      <Td className="tabular-nums">{formatMoney(row.operational)}</Td>
+                      <Td className="tabular-nums">{formatMoney(row.glNet)}</Td>
+                      <Td className={`tabular-nums font-extrabold ${Math.abs(row.delta) > 0.005 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                        {formatMoney(row.delta)}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </Card>
+          )}
 
           <div className="flex w-fit flex-wrap rounded-xl border border-slate-200 bg-white p-1">
             {([

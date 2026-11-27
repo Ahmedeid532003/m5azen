@@ -75,6 +75,12 @@ export class CashController {
     return this.service.accounts();
   }
 
+  @Post('sync-gl')
+  @Roles(Role.ADMIN, Role.ACCOUNTANT)
+  syncGl() {
+    return this.service.syncGlLinks();
+  }
+
   @Post('accounts')
   @Roles(Role.ADMIN, Role.ACCOUNTANT)
   createAccount(@Body() dto: AccountDto) {

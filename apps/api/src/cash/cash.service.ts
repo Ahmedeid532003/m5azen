@@ -18,8 +18,46 @@ export class CashService {
     private accountingQueue: QueueService,
   ) {}
 
-  accounts() {
-    return this.prisma.cashAccount.findMany({ orderBy: [{ accountType: 'asc' }, { name: 'asc' }] });
+  async accounts() {
+    const rows = await this.prisma.cashAccount.findMany({
+      orderBy: [{ accountType: 'asc' }, { name: 'asc' }],
+    });
+    const links = await this.prisma.account.findMany({
+      where: { cashAccountId: { in: rows.map((r) => r.id) } },
+      select: { id: true, code: true, name: true, cashAccountId: true },
+    });
+    const byCash = new Map(links.map((l) => [l.cashAccountId!, l]));
+    return rows.map((r) => ({
+      ...r,
+      glAccount: byCash.get(r.id)
+        ? {
+            id: byCash.get(r.id)!.id,
+            code: byCash.get(r.id)!.code,
+            name: byCash.get(r.id)!.name,
+          }
+        : null,
+    }));
+  }
+
+  /** يربط كل الخزن غير المربوطة بدليل الحسابات */
+  async syncGlLinks() {
+    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
+    const rows = await this.prisma.cashAccount.findMany();
+    const linked: string[] = [];
+    const failed: { code: string; error: string }[] = [];
+    for (const account of rows) {
+      try {
+        await ensureCashAccountGlLink(this.prisma, account, {
+          sequence: this.sequence,
+          openingBalance: 0,
+        });
+        linked.push(account.code);
+      } catch (error) {
+        failed.push({ code: account.code, error: (error as Error).message });
+      }
+    }
+    return { linked: linked.length, failed };
   }
 
   async createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
@@ -44,11 +82,18 @@ export class CashService {
     return account;
   }
 
-  updateAccount(
+  async updateAccount(
     id: string,
     data: Partial<{ code: string; name: string; isActive: boolean; accountType: string }>,
   ) {
-    return this.prisma.cashAccount.update({ where: { id }, data });
+    const updated = await this.prisma.cashAccount.update({ where: { id }, data });
+    if (data.name) {
+      await this.prisma.account.updateMany({
+        where: { cashAccountId: id },
+        data: { name: data.name },
+      });
+    }
+    return updated;
   }
 
   async transactions(accountId?: string, pageQuery?: { page?: string; pageSize?: string; q?: string }) {

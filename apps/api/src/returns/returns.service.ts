@@ -678,7 +678,35 @@ export class ReturnsService implements OnModuleInit {
         console.error('Accounting sales return enqueue failed', queueError);
       }
     }
+    // إيراد الاستهلاك النقدي → قيد خزنة مستقل عشان يدخل الدليل
+    await this.postLinkedCashTxn(created.number, created.cashAccountId, 'IN');
     return this.prisma.salesReturn.findUnique({ where: { id: created.id }, include: this.salesInclude() });
+  }
+
+  private async postLinkedCashTxn(
+    reference: string,
+    accountId: string | null | undefined,
+    direction: 'IN' | 'OUT',
+  ) {
+    if (!accountId || !reference) return;
+    const txn = await this.prisma.cashTransaction.findFirst({
+      where: { reference, accountId, direction },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!txn) return;
+    try {
+      await this.posting.postCashTxn(txn.id);
+    } catch (error) {
+      console.error('Accounting return cash post failed', error);
+      try {
+        await this.accountingQueue.enqueue(
+          direction === 'IN' ? AccountingEvent.CASH_TXN_IN : AccountingEvent.CASH_TXN_OUT,
+          txn.id,
+        );
+      } catch (queueError) {
+        console.error('Accounting return cash enqueue failed', queueError);
+      }
+    }
   }
 
   private async withRecost<T>(productIds: (string | null | undefined)[], work: Promise<T>) {
@@ -1026,6 +1054,9 @@ export class ReturnsService implements OnModuleInit {
         } catch (queueError) {
           console.error('Accounting purchase return enqueue failed', queueError);
         }
+      }
+      if (created.feeSettlement === 'CASH' && created.feeCashAccountId) {
+        await this.postLinkedCashTxn(`${created.number}-FEE`, created.feeCashAccountId, 'OUT');
       }
       return created;
     });

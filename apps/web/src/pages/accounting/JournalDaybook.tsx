@@ -82,6 +82,9 @@ export function sourcePath(sourceType?: string | null, sourceId?: string | null)
 
   if (!docId || type === 'MANUAL') return null;
 
+  if (type === 'SALE_RECEIPT' || type === 'PURCHASE_PAYMENT') {
+    return { href: `/cash`, label: `خزنة · ${label}` };
+  }
   if (type.startsWith('SALE_') && type !== 'SALE_RETURN') {
     return { href: `/sales?open=${encodeURIComponent(docId)}`, label: `فاتورة بيع · ${label}` };
   }
@@ -91,8 +94,8 @@ export function sourcePath(sourceType?: string | null, sourceId?: string | null)
   if (type === 'SALE_RETURN' || type === 'PURCHASE_RETURN') {
     return { href: `/returns`, label: `مرتجع · ${label}` };
   }
-  if (type.startsWith('CASH_') || type.startsWith('CHECK_')) {
-    return { href: `/cash`, label: `خزينة · ${label}` };
+  if (type.startsWith('CASH_') || type.startsWith('CHECK_') || type === 'OPENING_BALANCE') {
+    return { href: `/cash`, label: `خزنة · ${label}` };
   }
   if (type.startsWith('MFG_')) {
     return { href: `/manufacturing`, label: `تصنيع · ${label}` };

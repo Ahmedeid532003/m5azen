@@ -15,7 +15,11 @@ type PayMethod = {
   cashAccountId?: string | null; cashAccount?: { balance: number } | null;
 };
 
-type Account = { id: string; code: string; name: string; balance: number; accountType?: string };
+type Account = {
+  id: string; code: string; name: string; balance: number; accountType?: string;
+  glAccount?: { id: string; code: string; name: string } | null;
+};
+type GlAccount = { id: string; code: string; name: string; isPostable?: boolean };
 type Tx = {
   id: string; direction: 'IN' | 'OUT'; amount: number; description: string; createdAt: string;
   paymentMethod?: string; reference?: string | null;
@@ -69,9 +73,6 @@ export function CashPage() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [accOpen, setAccOpen] = useState(false);
 
-  const [txForm, setTxForm] = useState({
-    accountId: '', direction: 'IN', amount: '' as number | '', description: '',
-  });
   const [receiptForm, setReceiptForm] = useState({
     customerId: '', methodId: '', amount: '' as number | '', salesInvoiceId: '',
     referenceNo: '', note: '',
@@ -89,13 +90,21 @@ export function CashPage() {
   const [pageSize, setPageSize] = useState(20);
   const [totals, setTotals] = useState({ receipts: 0, payments: 0, movements: 0 });
   const [amounts, setAmounts] = useState({ receipts: 0, payments: 0 });
+  const [glAccounts, setGlAccounts] = useState<GlAccount[]>([]);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferForm, setTransferForm] = useState({
+    fromAccountId: '', toAccountId: '', amount: '' as number | '', description: '',
+  });
+  const [txForm, setTxForm] = useState({
+    accountId: '', direction: 'IN', amount: '' as number | '', description: '', counterpartAccountId: '',
+  });
   const toast = useToast();
 
   async function load() {
     const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
     if (search.trim()) params.set('q', search.trim());
     // كل طلب لوحده عشان صلاحية ناقصة (زي الموردين للمبيعات) متوقفش الصفحة كلها
-    const [a, m, t, c, s, r, p] = await Promise.all([
+    const [a, m, t, c, s, r, p, chart] = await Promise.all([
       api<Account[]>('/cash/accounts').catch(() => [] as Account[]),
       api<PayMethod[]>('/cash/methods').catch(() => [] as PayMethod[]),
       api<{ items: Tx[]; total: number }>(`/cash/transactions?${params}`).catch(() => ({ items: [], total: 0 })),
@@ -103,6 +112,7 @@ export function CashPage() {
       api<Party[]>('/suppliers').catch(() => [] as Party[]),
       api<{ items: Receipt[]; total: number; amount: number }>(`/cash/receipts?${params}`).catch(() => ({ items: [], total: 0, amount: 0 })),
       api<{ items: Payment[]; total: number; amount: number }>(`/cash/payments?${params}`).catch(() => ({ items: [], total: 0, amount: 0 })),
+      api<GlAccount[] | { items?: GlAccount[] }>('/accounting/accounts').catch(() => [] as GlAccount[]),
     ]);
     setAccounts(a);
     setMethods(m);
@@ -113,6 +123,8 @@ export function CashPage() {
     setPayments(p.items);
     setTotals({ receipts: r.total, payments: p.total, movements: t.total });
     setAmounts({ receipts: r.amount, payments: p.amount });
+    const chartRows = Array.isArray(chart) ? chart : chart.items || [];
+    setGlAccounts(chartRows.filter((row) => row.isPostable !== false));
   }
 
   useEffect(() => { setListPage(1); }, [search, pageSize]);
@@ -154,14 +166,66 @@ export function CashPage() {
     try {
       await api('/cash/transactions', {
         method: 'POST',
-        body: JSON.stringify({ ...txForm, amount: txForm.amount === '' ? 0 : txForm.amount }),
+        body: JSON.stringify({
+          accountId: txForm.accountId,
+          direction: txForm.direction,
+          amount: txForm.amount === '' ? 0 : txForm.amount,
+          description: txForm.description,
+          counterpartAccountId: txForm.counterpartAccountId || undefined,
+        }),
       });
       setTxOpen(false);
-      setTxForm({ accountId: '', direction: 'IN', amount: '', description: '' });
-      toast.success('تم تسجيل الحركة');
+      setTxForm({ accountId: '', direction: 'IN', amount: '', description: '', counterpartAccountId: '' });
+      toast.success('تم تسجيل الحركة وترحيلها للحسابات');
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'تعذر حفظ الحركة');
+    }
+  }
+
+  async function saveTransfer() {
+    try {
+      if (!transferForm.fromAccountId || !transferForm.toAccountId) {
+        toast.error('اختر الخزنة المحوّل منها وإليها');
+        return;
+      }
+      if (transferForm.fromAccountId === transferForm.toAccountId) {
+        toast.error('لا يمكن التحويل لنفس الخزنة');
+        return;
+      }
+      if (transferForm.amount === '' || Number(transferForm.amount) <= 0) {
+        toast.error('أدخل مبلغًا أكبر من صفر');
+        return;
+      }
+      await api('/cash/transfers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fromAccountId: transferForm.fromAccountId,
+          toAccountId: transferForm.toAccountId,
+          amount: transferForm.amount,
+          description: transferForm.description || undefined,
+        }),
+      });
+      setTransferOpen(false);
+      setTransferForm({ fromAccountId: '', toAccountId: '', amount: '', description: '' });
+      toast.success('تم التحويل وترحيله للحسابات');
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر التحويل');
+    }
+  }
+
+  async function syncGl() {
+    try {
+      const res = await api<{ linked: number; failed: { code: string; error: string }[] }>('/cash/sync-gl', {
+        method: 'POST',
+        body: '{}',
+      });
+      toast.success(`تم ربط ${res.linked} خزنة بدليل الحسابات`);
+      if (res.failed?.length) toast.error(`${res.failed.length} خزنة فشلت في الربط`);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر مزامنة الربط المحاسبي');
     }
   }
 
@@ -262,9 +326,11 @@ export function CashPage() {
         actions={
           <>
             <SearchBox value={search} onChange={setSearch} placeholder="بحث في الخزنة..." />
+            <Button variant="secondary" onClick={() => syncGl()}>ربط بالحسابات</Button>
             <Button variant="secondary" onClick={() => setAccOpen(true)}><Plus size={16} /> طريقة دفع</Button>
             <Button variant="secondary" onClick={() => setReceiptOpen(true)}><ArrowDownLeft size={16} /> تحصيل</Button>
             <Button variant="secondary" onClick={() => setPaymentOpen(true)}><ArrowUpRight size={16} /> سداد</Button>
+            <Button variant="secondary" onClick={() => setTransferOpen(true)}><ArrowLeftRight size={16} /> تحويل</Button>
             <Button onClick={() => setTxOpen(true)}>حركة يدوية</Button>
           </>
         }
@@ -304,6 +370,11 @@ export function CashPage() {
                       </div>
                       <div className="relative mt-5 text-[1.35rem] font-black tracking-tight tabular-nums">{formatMoney(a.balance)}</div>
                       <div className="relative mt-1 text-[11px] text-white/70">{total > 0 ? `${((a.balance / total) * 100).toFixed(1)}% من إجمالي الأرصدة` : '—'}</div>
+                      <div className="relative mt-2 text-[11px] font-semibold text-white/85">
+                        {a.glAccount
+                          ? <>دليل الحسابات: <span className="font-mono" dir="ltr">{a.glAccount.code}</span> · {a.glAccount.name}</>
+                          : 'غير مربوطة بالدليل — اضغط «ربط بالحسابات»'}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -570,7 +641,7 @@ export function CashPage() {
             <Label>الحساب</Label>
             <Select value={txForm.accountId} onChange={(e) => setTxForm({ ...txForm, accountId: e.target.value })}>
               <option value="">اختر</option>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}{a.glAccount ? ` · ${a.glAccount.code}` : ''}</option>)}
             </Select>
           </div>
           <div>
@@ -584,8 +655,41 @@ export function CashPage() {
             <Label>المبلغ</Label>
             <NumberInput value={txForm.amount} onValueChange={(v) => setTxForm({ ...txForm, amount: v })} />
           </div>
+          <div>
+            <Label>حساب المقابل في الدليل (اختياري)</Label>
+            <Select value={txForm.counterpartAccountId} onChange={(e) => setTxForm({ ...txForm, counterpartAccountId: e.target.value })}>
+              <option value="">افتراضي (إيراد/مصروف تشغيلي)</option>
+              {glAccounts.map((g) => <option key={g.id} value={g.id}>{g.code} — {g.name}</option>)}
+            </Select>
+          </div>
           <div><Label>وصف الحركة</Label><Input value={txForm.description} onChange={(e) => setTxForm({ ...txForm, description: e.target.value })} /></div>
-          <Button className="w-full" onClick={saveTx}>حفظ</Button>
+          <Button className="w-full" onClick={saveTx}>حفظ وترحيل</Button>
+        </div>
+      </Modal>
+
+      <Modal open={transferOpen} onClose={() => setTransferOpen(false)} title="تحويل بين الخزن">
+        <div className="space-y-3">
+          <div>
+            <Label>من خزنة</Label>
+            <Select value={transferForm.fromAccountId} onChange={(e) => setTransferForm({ ...transferForm, fromAccountId: e.target.value })}>
+              <option value="">اختر</option>
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({formatMoney(a.balance)})</option>)}
+            </Select>
+          </div>
+          <div>
+            <Label>إلى خزنة</Label>
+            <Select value={transferForm.toAccountId} onChange={(e) => setTransferForm({ ...transferForm, toAccountId: e.target.value })}>
+              <option value="">اختر</option>
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({formatMoney(a.balance)})</option>)}
+            </Select>
+          </div>
+          <div>
+            <Label>المبلغ</Label>
+            <NumberInput value={transferForm.amount} onValueChange={(v) => setTransferForm({ ...transferForm, amount: v })} />
+          </div>
+          <div><Label>بيان</Label><Input value={transferForm.description} onChange={(e) => setTransferForm({ ...transferForm, description: e.target.value })} /></div>
+          <p className="text-xs font-semibold text-slate-500">التحويل ينشئ قيدًا محاسبيًا بين حسابي الدليل المربوطين بالخزنتين (بدون إيراد/مصروف).</p>
+          <Button className="w-full" onClick={saveTransfer}>تنفيذ التحويل</Button>
         </div>
       </Modal>
 
