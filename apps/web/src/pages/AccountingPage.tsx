@@ -276,8 +276,6 @@ function lineImpact(account: Account | undefined, debit: number, credit: number)
 
 export function AccountingPage() {
   const toast = useToast();
-  const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
   const [tab, setTab] = useState<Tab>('dashboard');
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
