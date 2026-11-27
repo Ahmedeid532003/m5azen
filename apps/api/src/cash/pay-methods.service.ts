@@ -40,6 +40,8 @@ export class PayMethodsService implements OnModuleInit {
     }
     const accountTaken = await this.prisma.cashAccount.findUnique({ where: { code } });
     if (accountTaken) throw new BadRequestException('الكود مستخدم لحساب موجود');
+    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
     const account = await this.prisma.cashAccount.create({
       data: {
         code,
@@ -48,17 +50,11 @@ export class PayMethodsService implements OnModuleInit {
         balance: data.balance || 0,
       },
     });
-    // ربط دليل الحسابات + رصيد افتتاحي محاسبي إن وُجد
-    try {
-      const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-      if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
-      await ensureCashAccountGlLink(this.prisma, account, {
-        sequence: this.sequence,
-        openingBalance: data.balance || 0,
-      });
-    } catch (error) {
-      console.error('Cash GL link failed', error);
-    }
+    // ربط تلقائي بدليل الحسابات (+ رصيد افتتاحي إن وُجد)
+    await ensureCashAccountGlLink(this.prisma, account, {
+      sequence: this.sequence,
+      openingBalance: data.balance || 0,
+    });
     return this.prisma.payMethod.create({
       data: { code, name, kind, cashAccountId: account.id, sortOrder: data.accountType === 'BANK' ? 20 : 10 },
       include: { cashAccount: true },

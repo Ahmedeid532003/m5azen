@@ -215,20 +215,6 @@ export function CashPage() {
     }
   }
 
-  async function syncGl() {
-    try {
-      const res = await api<{ linked: number; failed: { code: string; error: string }[] }>('/cash/sync-gl', {
-        method: 'POST',
-        body: '{}',
-      });
-      toast.success(`تم ربط ${res.linked} خزنة بدليل الحسابات`);
-      if (res.failed?.length) toast.error(`${res.failed.length} خزنة فشلت في الربط`);
-      await load();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'تعذر مزامنة الربط المحاسبي');
-    }
-  }
-
   async function saveReceipt() {
     try {
       await api('/cash/receipts', {
@@ -326,7 +312,6 @@ export function CashPage() {
         actions={
           <>
             <SearchBox value={search} onChange={setSearch} placeholder="بحث في الخزنة..." />
-            <Button variant="secondary" onClick={() => syncGl()}>ربط بالحسابات</Button>
             <Button variant="secondary" onClick={() => setAccOpen(true)}><Plus size={16} /> طريقة دفع</Button>
             <Button variant="secondary" onClick={() => setReceiptOpen(true)}><ArrowDownLeft size={16} /> تحصيل</Button>
             <Button variant="secondary" onClick={() => setPaymentOpen(true)}><ArrowUpRight size={16} /> سداد</Button>
@@ -370,11 +355,11 @@ export function CashPage() {
                       </div>
                       <div className="relative mt-5 text-[1.35rem] font-black tracking-tight tabular-nums">{formatMoney(a.balance)}</div>
                       <div className="relative mt-1 text-[11px] text-white/70">{total > 0 ? `${((a.balance / total) * 100).toFixed(1)}% من إجمالي الأرصدة` : '—'}</div>
-                      <div className="relative mt-2 text-[11px] font-semibold text-white/85">
-                        {a.glAccount
-                          ? <>دليل الحسابات: <span className="font-mono" dir="ltr">{a.glAccount.code}</span> · {a.glAccount.name}</>
-                          : 'غير مربوطة بالدليل — اضغط «ربط بالحسابات»'}
-                      </div>
+                      {a.glAccount && (
+                        <div className="relative mt-2 text-[11px] font-semibold text-white/85">
+                          الحسابات: <span className="font-mono" dir="ltr">{a.glAccount.code}</span> · {a.glAccount.name}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -19,6 +19,8 @@ export class CashService {
   ) {}
 
   async accounts() {
+    // ربط تلقائي دائمًا — أي خزنة بدون دليل تتعمل فور التحميل
+    await this.syncGlLinks();
     const rows = await this.prisma.cashAccount.findMany({
       orderBy: [{ accountType: 'asc' }, { name: 'asc' }],
     });
@@ -39,7 +41,7 @@ export class CashService {
     }));
   }
 
-  /** يربط كل الخزن غير المربوطة بدليل الحسابات */
+  /** يربط كل الخزن غير المربوطة بدليل الحسابات (يُستدعى تلقائيًا) */
   async syncGlLinks() {
     const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
     if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
@@ -61,6 +63,8 @@ export class CashService {
   }
 
   async createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
+    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
     const account = await this.prisma.cashAccount.create({
       data: {
         code: data.code,
@@ -69,16 +73,10 @@ export class CashService {
         accountType: data.accountType || 'CASH',
       },
     });
-    try {
-      const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-      if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
-      await ensureCashAccountGlLink(this.prisma, account, {
-        sequence: this.sequence,
-        openingBalance: data.balance ?? 0,
-      });
-    } catch (error) {
-      console.error('Cash GL link failed', error);
-    }
+    await ensureCashAccountGlLink(this.prisma, account, {
+      sequence: this.sequence,
+      openingBalance: data.balance ?? 0,
+    });
     return account;
   }
 
