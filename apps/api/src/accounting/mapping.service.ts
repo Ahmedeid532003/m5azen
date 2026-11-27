@@ -360,8 +360,11 @@ export function defaultAccountCodeForRole(role: AccountingRole): string | null {
 export async function ensureSeedAccount(
   prisma: PrismaClient | Prisma.TransactionClient | PrismaService,
   code: string,
-) {
-  const existing = await prisma.account.findUnique({ where: { code } });
+): Promise<{ id: string; code: string; isPostable: boolean }> {
+  const existing = await prisma.account.findUnique({
+    where: { code },
+    select: { id: true, code: true, isPostable: true },
+  });
   if (existing) return existing;
   const seed = SEED_ACCOUNTS.find((s) => s.code === code);
   if (!seed) {
@@ -388,6 +391,7 @@ export async function ensureSeedAccount(
       sortOrder: Math.max(0, index) * 10,
       notes: 'system-seed',
     },
+    select: { id: true, code: true, isPostable: true },
   });
 }
 

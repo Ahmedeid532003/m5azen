@@ -57,7 +57,7 @@ export async function findActiveDocumentEntry(
   db: Db,
   event: AccountingEvent,
   documentId: string,
-): Promise<(JournalEntry & { lines?: { debit: number; credit: number; accountId: string }[] }) | null> {
+): Promise<(JournalEntry & { lines?: { debit: number; credit: number; accountId: string; description?: string | null }[] }) | null> {
   const rows = await db.journalEntry.findMany({
     where: {
       sourceType: event,
