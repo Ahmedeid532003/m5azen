@@ -4,7 +4,6 @@ import {
   LineChart, Pencil, Plus, Power, Scale, ScrollText, Target, Trash2, Upload, Users, Wallet, X,
 } from 'lucide-react';
 import { api, formatDate, formatMoney, getApiBase } from '../lib/api';
-import { useAuth } from '../lib/auth';
 import { useToast } from '../lib/feedback';
 import {
   Badge, Button, Card, CardHeader, Empty, ErrorState, Input, Label, NumberInput,
@@ -331,7 +330,7 @@ export function AccountingPage() {
     const expense = postableAccounts.find((a) => a.code === '5210')
       || postableAccounts.find((a) => a.type === 'EXPENSE' && a.isPostable);
     if (!cash || !expense) {
-      toast.error('محتاج حساب نقدية ومصروف في الدليل — اضغط تهيئة الدليل أولاً');
+      toast.error('محتاج حساب خزنة وحساب مصروف ظاهرين في الدليل أولاً');
       return;
     }
     setJournalForm({
@@ -648,15 +647,6 @@ export function AccountingPage() {
       <PageHeader
         title="الحسابات"
         subtitle="دليل الحسابات والقيود وميزان المراجعة"
-        actions={isAdmin ? (
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={() => run(() => api('/accounting/seed', { method: 'POST', body: '{}' }), 'تم تهيئة الدليل الافتراضي')}
-          >
-            تهيئة الدليل
-          </Button>
-        ) : undefined}
       />
       {loadError && <Card className="mb-4"><ErrorState text={loadError} onRetry={load} /></Card>}
 
@@ -785,9 +775,9 @@ export function AccountingPage() {
               </p>
               <p className="font-extrabold text-slate-900">جرّبه في دقيقتين</p>
               <ol className="list-decimal space-y-1 pr-5 font-semibold text-slate-700">
-                <li>لو الشجرة فاضية: اضغط «تهيئة الدليل» فوق.</li>
-                <li>افتح <span className="text-amber-800">المصروفات والتكاليف (5000)</span> → «أضف تحتُه» → اسم مثل «إيجار» → حفظ.</li>
-                <li>روح تبويب «القيود» واعمل قيد بسيط: من الخزنة إلى الإيجار — هتلاقي حساب الإيجار ظاهر لأن لونه أخضر «يُستخدم في القيود».</li>
+                <li>الحسابات بتظهر هنا تلقائي لما يحصل عليها حركة، أو لما تبقى مربوطة بخزنة.</li>
+                <li>تقدر تضيف حساب يدوي من النموذج جنب الشجرة (مثلاً إيجار).</li>
+                <li>روح تبويب «القيود» واعمل قيد بسيط: من الخزنة إلى المصروف — هتلاقي الحساب الأخضر «يُستخدم في القيود».</li>
               </ol>
               <p className="text-xs font-semibold text-slate-500">
                 الأصفر = مجلد ترتيب فقط · الأخضر = الحساب اللي بتسجّل عليه الفلوس فعلاً

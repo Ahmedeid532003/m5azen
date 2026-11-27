@@ -280,7 +280,7 @@ export class PostingService {
     }
     if (gl) return gl.id;
     if (line.isRequired) {
-      throw new BadRequestException('حساب الخزنة مش مربوط بدليل الحسابات — اعمل تهيئة الدليل أو اربط الخزنة من الحسابات');
+      throw new BadRequestException('حساب الخزنة مش مربوط بدليل الحسابات — راجع ربط الخزنة من صفحة الخزنة');
     }
     return null;
   }

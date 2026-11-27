@@ -536,12 +536,11 @@ export class MappingService {
     return mapping;
   }
 
-  async seed(userId?: string) {
-    const result = await seedDefaultChartAndMappings(this.prisma);
-    await this.audit.log('ACCOUNTING_SEED', 'AccountMapping', 'seed', userId, null, {
-      accountCount: result.accounts.length,
-      mappingCount: result.mappings.length,
-    });
-    return result;
+  async seed(_userId?: string) {
+    // ملغي: زرع الدليل الكامل بيرجع حسابات فاضية مش مطلوبة.
+    // الحسابات الداخلية بتتعمل واحد واحد عند الترحيل عبر ensureSeedAccount.
+    throw new BadRequestException(
+      'تهيئة الدليل ملغاة — الحسابات تظهر تلقائي مع الحركة أو من ربط الخزنة',
+    );
   }
 }
