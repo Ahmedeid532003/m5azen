@@ -134,7 +134,7 @@ const SEED_MAPPINGS: { event: AccountingEvent; lines: SeedMappingLine[] }[] = [
   {
     event: AccountingEvent.EXPENSE_CREATE,
     lines: [
-      { role: AccountingRole.EXPENSE, side: MappingSide.DEBIT, amountSource: MappingAmountSource.DOCUMENT_TOTAL, accountCode: '5200' },
+      { role: AccountingRole.EXPENSE, side: MappingSide.DEBIT, amountSource: MappingAmountSource.DOCUMENT_TOTAL, accountCode: '5250' },
       { role: AccountingRole.CASH, side: MappingSide.CREDIT, amountSource: MappingAmountSource.DOCUMENT_TOTAL, accountCode: '1100', resolutionMode: AccountResolutionMode.CASH_ACCOUNT },
     ],
   },
@@ -209,7 +209,7 @@ const SEED_MAPPINGS: { event: AccountingEvent; lines: SeedMappingLine[] }[] = [
   {
     event: AccountingEvent.CASH_TXN_OUT,
     lines: [
-      { role: AccountingRole.OTHER, side: MappingSide.DEBIT, amountSource: MappingAmountSource.TENDER_AMOUNT, accountCode: '5200' },
+      { role: AccountingRole.OTHER, side: MappingSide.DEBIT, amountSource: MappingAmountSource.TENDER_AMOUNT, accountCode: '5250' },
       { role: AccountingRole.CASH, side: MappingSide.CREDIT, amountSource: MappingAmountSource.TENDER_AMOUNT, accountCode: '1100', resolutionMode: AccountResolutionMode.CASH_ACCOUNT },
     ],
   },

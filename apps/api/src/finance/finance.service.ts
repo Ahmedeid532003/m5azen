@@ -131,6 +131,9 @@ export class FinanceService {
     }
     const account = await this.prisma.cashAccount.findUnique({ where: { id: accountId } });
     if (!account) throw new NotFoundException('حساب طريقة الدفع غير موجود');
+    if (account.balance < data.amount) {
+      throw new BadRequestException('رصيد الخزنة غير كافٍ للمصروف');
+    }
     return this.prisma.$transaction(async (tx) => {
       await tx.cashAccount.update({
         where: { id: accountId },
@@ -211,8 +214,14 @@ export class FinanceService {
     notes?: string;
   }) {
     if (data.amount <= 0) throw new BadRequestException('مبلغ الشيك لازم يكون أكبر من صفر');
+    if (data.direction === CheckDirection.IN && !data.customerId) {
+      throw new BadRequestException('شيك وارد لازم يتسجل على عميل');
+    }
+    if (data.direction === CheckDirection.OUT && !data.supplierId) {
+      throw new BadRequestException('شيك صادر لازم يتسجل على مورد');
+    }
     await assertPeriodsOpen(this.prisma, data.issueDate || new Date());
-    return this.prisma.bankCheck.create({
+    const created = await this.prisma.bankCheck.create({
       data: {
         direction: data.direction,
         checkNumber: data.checkNumber,
@@ -226,6 +235,28 @@ export class FinanceService {
       },
       include: { customer: true, supplier: true },
     });
+    // قيد استلام/إصدار الشيك فور التسجيل (قبل التحصيل/الصرف)
+    try {
+      if (created.direction === CheckDirection.IN) {
+        await this.posting.postCheckReceiveIn(created.id);
+      } else {
+        await this.posting.postCheckIssueOut(created.id);
+      }
+    } catch (error) {
+      console.error('Accounting check create post failed', error);
+      try {
+        await this.accountingQueue.enqueue(
+          created.direction === CheckDirection.IN
+            ? AccountingEvent.CHECK_RECEIVE_IN
+            : AccountingEvent.CHECK_ISSUE_OUT,
+          created.id,
+          { reason: (error as Error).message },
+        );
+      } catch (queueError) {
+        console.error('Accounting check enqueue failed', queueError);
+      }
+    }
+    return created;
   }
 
   async setCheckStatus(id: string, status: CheckStatus, methodOrAccountId?: string) {

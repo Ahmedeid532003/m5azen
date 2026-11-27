@@ -303,9 +303,20 @@ export class PurchasesService {
       await this.posting.postPurchaseConfirm(invoiceId);
       const payments = await this.prisma.payment.findMany({
         where: { purchaseInvoiceId: invoiceId },
-        select: { id: true },
+        select: { id: true, cashAccountId: true },
       });
       for (const payment of payments) {
+        // شيك معلّق: قيد إصدار شيك (2110) مش سداد نقدي
+        if (!payment.cashAccountId) {
+          const check = await this.prisma.bankCheck.findFirst({
+            where: { paymentId: payment.id, direction: 'OUT' },
+            select: { id: true },
+          });
+          if (check) {
+            await this.posting.postCheckIssueOut(check.id);
+            continue;
+          }
+        }
         await this.posting.postPurchasePayment(payment.id);
       }
     } catch (error) {
@@ -316,9 +327,19 @@ export class PurchasesService {
         });
         const payments = await this.prisma.payment.findMany({
           where: { purchaseInvoiceId: invoiceId },
-          select: { id: true },
+          select: { id: true, cashAccountId: true },
         });
         for (const payment of payments) {
+          if (!payment.cashAccountId) {
+            const check = await this.prisma.bankCheck.findFirst({
+              where: { paymentId: payment.id, direction: 'OUT' },
+              select: { id: true },
+            });
+            if (check) {
+              await this.accountingQueue.enqueue(AccountingEvent.CHECK_ISSUE_OUT, check.id);
+              continue;
+            }
+          }
           await this.accountingQueue.enqueue(AccountingEvent.PURCHASE_PAYMENT, payment.id);
         }
       } catch (queueError) {

@@ -249,7 +249,9 @@ export class PostingService {
           const revenue = lines.find((l) => toCents(l.credit || 0) > 0);
           if (revenue) revenue.credit = roundMoney((revenue.credit || 0) + scrap);
         }
-        if (event === AccountingEvent.PURCHASE_CONFIRM && credit - debit === scrapCents) {
+        // Purchase total = net+tax−scrap → mapping AP (total) is short vs Inv+Tax by scrapCents
+        // (debit − credit === scrap). Fold scrap out of inventory debit so the JE balances.
+        if (event === AccountingEvent.PURCHASE_CONFIRM && debit - credit === scrapCents) {
           const inventory = lines.find((l) => toCents(l.debit || 0) > 0);
           if (inventory) inventory.debit = roundMoney(Math.max(0, (inventory.debit || 0) - scrap));
         }
@@ -898,6 +900,7 @@ export class PostingService {
       where: {
         OR: [
           { sourceType: AccountingEvent.SALE_CONFIRM, sourceId: invoiceId },
+          { sourceType: AccountingEvent.SALE_CONFIRM, sourceId: { startsWith: `${invoiceId}#v` } },
           { sourceType: AccountingEvent.SALE_COGS_ADJUST, sourceId: { startsWith: `${invoiceId}#` } },
         ],
         status: { in: ['POSTED', 'REVERSED'] },
@@ -975,6 +978,7 @@ export class PostingService {
       where: {
         OR: [
           { sourceType: AccountingEvent.SALE_CONFIRM, sourceId: invoiceId },
+          { sourceType: AccountingEvent.SALE_CONFIRM, sourceId: { startsWith: `${invoiceId}#v` } },
           { sourceType: AccountingEvent.SALE_COGS_ADJUST, sourceId: { startsWith: `${invoiceId}#` } },
         ],
         status: { in: ['POSTED', 'REVERSED'] },
@@ -1882,10 +1886,19 @@ export class PostingService {
       sourceId: string;
       claimVersion: number;
       lockedBy: string | null;
+      payload?: string | null;
     },
   ) {
     const workerId = item.lockedBy || 'worker';
     const opts = { queueId: item.id, workerId, claimVersion: item.claimVersion };
+    let payload: Record<string, unknown> = {};
+    if (item.payload) {
+      try {
+        payload = JSON.parse(item.payload) as Record<string, unknown>;
+      } catch {
+        payload = {};
+      }
+    }
     try {
       let result: unknown;
       switch (item.event) {
@@ -1906,7 +1919,15 @@ export class PostingService {
           break;
         case AccountingEvent.CASH_TXN_IN:
         case AccountingEvent.CASH_TXN_OUT:
-          result = await this.postCashTxn(item.sourceId, opts);
+          result = await this.postCashTxn(item.sourceId, {
+            ...opts,
+            counterpartAccountId:
+              typeof payload.counterpartAccountId === 'string'
+                ? payload.counterpartAccountId
+                : payload.counterpartAccountId === null
+                  ? null
+                  : undefined,
+          });
           break;
         case AccountingEvent.CASH_TRANSFER:
           result = await this.postCashTransfer(item.sourceId, opts);

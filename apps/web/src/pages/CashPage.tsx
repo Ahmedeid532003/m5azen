@@ -5,6 +5,7 @@ import {
 import { api, formatDate, formatMoney } from '../lib/api';
 import { dueTone } from '../lib/due';
 import { DueAmount } from '../components/DueAmount';
+import { useToast } from '../lib/feedback';
 import {
   Badge, Button, Card, CardHeader, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, SearchBox, Select, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
@@ -88,18 +89,20 @@ export function CashPage() {
   const [pageSize, setPageSize] = useState(20);
   const [totals, setTotals] = useState({ receipts: 0, payments: 0, movements: 0 });
   const [amounts, setAmounts] = useState({ receipts: 0, payments: 0 });
+  const toast = useToast();
 
   async function load() {
     const params = new URLSearchParams({ page: String(listPage), pageSize: String(pageSize) });
     if (search.trim()) params.set('q', search.trim());
+    // كل طلب لوحده عشان صلاحية ناقصة (زي الموردين للمبيعات) متوقفش الصفحة كلها
     const [a, m, t, c, s, r, p] = await Promise.all([
-      api<Account[]>('/cash/accounts'),
-      api<PayMethod[]>('/cash/methods'),
-      api<{ items: Tx[]; total: number }>(`/cash/transactions?${params}`),
-      api<Party[]>('/customers'),
-      api<Party[]>('/suppliers'),
-      api<{ items: Receipt[]; total: number; amount: number }>(`/cash/receipts?${params}`),
-      api<{ items: Payment[]; total: number; amount: number }>(`/cash/payments?${params}`),
+      api<Account[]>('/cash/accounts').catch(() => [] as Account[]),
+      api<PayMethod[]>('/cash/methods').catch(() => [] as PayMethod[]),
+      api<{ items: Tx[]; total: number }>(`/cash/transactions?${params}`).catch(() => ({ items: [], total: 0 })),
+      api<Party[]>('/customers').catch(() => [] as Party[]),
+      api<Party[]>('/suppliers').catch(() => [] as Party[]),
+      api<{ items: Receipt[]; total: number; amount: number }>(`/cash/receipts?${params}`).catch(() => ({ items: [], total: 0, amount: 0 })),
+      api<{ items: Payment[]; total: number; amount: number }>(`/cash/payments?${params}`).catch(() => ({ items: [], total: 0, amount: 0 })),
     ]);
     setAccounts(a);
     setMethods(m);
@@ -114,7 +117,9 @@ export function CashPage() {
 
   useEffect(() => { setListPage(1); }, [search, pageSize]);
   useEffect(() => {
-    const timer = window.setTimeout(() => { load().catch(() => undefined); }, 200);
+    const timer = window.setTimeout(() => {
+      load().catch((e) => toast.error(e instanceof Error ? e.message : 'تعذر تحميل الخزنة'));
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [listPage, pageSize, search]);
 
@@ -146,68 +151,88 @@ export function CashPage() {
   }, [paymentForm.supplierId]);
 
   async function saveTx() {
-    await api('/cash/transactions', {
-      method: 'POST',
-      body: JSON.stringify({ ...txForm, amount: txForm.amount === '' ? 0 : txForm.amount }),
-    });
-    setTxOpen(false);
-    setTxForm({ accountId: '', direction: 'IN', amount: '', description: '' });
-    load();
+    try {
+      await api('/cash/transactions', {
+        method: 'POST',
+        body: JSON.stringify({ ...txForm, amount: txForm.amount === '' ? 0 : txForm.amount }),
+      });
+      setTxOpen(false);
+      setTxForm({ accountId: '', direction: 'IN', amount: '', description: '' });
+      toast.success('تم تسجيل الحركة');
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حفظ الحركة');
+    }
   }
 
   async function saveReceipt() {
-    await api('/cash/receipts', {
-      method: 'POST',
-      body: JSON.stringify({
-        customerId: receiptForm.customerId,
-        methodId: receiptForm.methodId,
-        amount: receiptForm.amount === '' ? 0 : receiptForm.amount,
-        salesInvoiceId: receiptForm.salesInvoiceId || undefined,
-        referenceNo: receiptForm.referenceNo || undefined,
-        note: receiptForm.note || undefined,
-      }),
-    });
-    setReceiptOpen(false);
-    setReceiptForm({
-      customerId: '', methodId: '', amount: '', salesInvoiceId: '',
-      referenceNo: '', note: '',
-    });
-    setTab('receipts');
-    load();
+    try {
+      await api('/cash/receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: receiptForm.customerId,
+          methodId: receiptForm.methodId,
+          amount: receiptForm.amount === '' ? 0 : receiptForm.amount,
+          salesInvoiceId: receiptForm.salesInvoiceId || undefined,
+          referenceNo: receiptForm.referenceNo || undefined,
+          note: receiptForm.note || undefined,
+        }),
+      });
+      setReceiptOpen(false);
+      setReceiptForm({
+        customerId: '', methodId: '', amount: '', salesInvoiceId: '',
+        referenceNo: '', note: '',
+      });
+      setTab('receipts');
+      toast.success('تم تسجيل التحصيل');
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حفظ التحصيل');
+    }
   }
 
   async function savePayment() {
-    await api('/cash/payments', {
-      method: 'POST',
-      body: JSON.stringify({
-        supplierId: paymentForm.supplierId,
-        methodId: paymentForm.methodId,
-        amount: paymentForm.amount === '' ? 0 : paymentForm.amount,
-        purchaseInvoiceId: paymentForm.purchaseInvoiceId || undefined,
-        referenceNo: paymentForm.referenceNo || undefined,
-        note: paymentForm.note || undefined,
-      }),
-    });
-    setPaymentOpen(false);
-    setPaymentForm({
-      supplierId: '', methodId: '', amount: '', purchaseInvoiceId: '',
-      referenceNo: '', note: '',
-    });
-    setTab('payments');
-    load();
+    try {
+      await api('/cash/payments', {
+        method: 'POST',
+        body: JSON.stringify({
+          supplierId: paymentForm.supplierId,
+          methodId: paymentForm.methodId,
+          amount: paymentForm.amount === '' ? 0 : paymentForm.amount,
+          purchaseInvoiceId: paymentForm.purchaseInvoiceId || undefined,
+          referenceNo: paymentForm.referenceNo || undefined,
+          note: paymentForm.note || undefined,
+        }),
+      });
+      setPaymentOpen(false);
+      setPaymentForm({
+        supplierId: '', methodId: '', amount: '', purchaseInvoiceId: '',
+        referenceNo: '', note: '',
+      });
+      setTab('payments');
+      toast.success('تم تسجيل السداد');
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حفظ السداد');
+    }
   }
 
   async function saveAccount() {
-    await api('/cash/methods', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...accForm,
-        balance: accForm.balance === '' ? 0 : accForm.balance,
-      }),
-    });
-    setAccOpen(false);
-    setAccForm({ code: '', name: '', balance: '', kind: 'IMMEDIATE', accountType: 'CASH' });
-    load();
+    try {
+      await api('/cash/methods', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...accForm,
+          balance: accForm.balance === '' ? 0 : accForm.balance,
+        }),
+      });
+      setAccOpen(false);
+      setAccForm({ code: '', name: '', balance: '', kind: 'IMMEDIATE', accountType: 'CASH' });
+      toast.success('تم إنشاء طريقة الدفع / الخزنة');
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حفظ الخزنة');
+    }
   }
 
   const total = accounts.reduce((s, a) => s + a.balance, 0);

@@ -128,8 +128,9 @@ describe('chart of accounts tree + API helpers', () => {
   });
 
   it('تحويل أب قابل للترحيل بلا قيود إلى تجميعي عند إضافة فرع', async () => {
+    // 5400 محجوز في الـ seed — نستخدم أكواد حرة
     const leaf = await accounts.create({
-      code: '5400',
+      code: '5490',
       name: 'مجموعة مؤقتة',
       type: AccountType.EXPENSE,
       parentId: (await prisma.account.findUniqueOrThrow({ where: { code: '5000' } })).id,
@@ -138,7 +139,7 @@ describe('chart of accounts tree + API helpers', () => {
     assert.equal(leaf.isPostable, true);
 
     await accounts.create({
-      code: '5410',
+      code: '5491',
       name: 'فرع تحت المؤقت',
       type: AccountType.EXPENSE,
       parentId: leaf.id,

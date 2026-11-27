@@ -353,9 +353,20 @@ export class SalesService {
       await this.posting.postSaleConfirm(invoiceId);
       const receipts = await this.prisma.receipt.findMany({
         where: { salesInvoiceId: invoiceId },
-        select: { id: true },
+        select: { id: true, cashAccountId: true },
       });
       for (const receipt of receipts) {
+        // شيك معلّق: قيد استلام شيك (1110) مش تحصيل نقدي
+        if (!receipt.cashAccountId) {
+          const check = await this.prisma.bankCheck.findFirst({
+            where: { receiptId: receipt.id, direction: 'IN' },
+            select: { id: true },
+          });
+          if (check) {
+            await this.posting.postCheckReceiveIn(check.id);
+            continue;
+          }
+        }
         await this.posting.postSaleReceipt(receipt.id);
       }
       await this.cogsReconcile.reconcileAfterRecost(productIds);
@@ -367,9 +378,19 @@ export class SalesService {
         });
         const receipts = await this.prisma.receipt.findMany({
           where: { salesInvoiceId: invoiceId },
-          select: { id: true },
+          select: { id: true, cashAccountId: true },
         });
         for (const receipt of receipts) {
+          if (!receipt.cashAccountId) {
+            const check = await this.prisma.bankCheck.findFirst({
+              where: { receiptId: receipt.id, direction: 'IN' },
+              select: { id: true },
+            });
+            if (check) {
+              await this.accountingQueue.enqueue(AccountingEvent.CHECK_RECEIVE_IN, check.id);
+              continue;
+            }
+          }
           await this.accountingQueue.enqueue(AccountingEvent.SALE_RECEIPT, receipt.id);
         }
       } catch (queueError) {

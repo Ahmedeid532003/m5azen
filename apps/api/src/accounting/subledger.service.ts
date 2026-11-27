@@ -34,7 +34,7 @@ export class SubledgerService {
       where: {
         accountId: { in: accountIds },
         entry: {
-          status: JournalEntryStatus.POSTED,
+          status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
           ...(lte ? { entryDate: { lte } } : {}),
         },
       },
@@ -66,7 +66,7 @@ export class SubledgerService {
           where: {
             accountId: { in: accountIds },
             entry: {
-              status: JournalEntryStatus.POSTED,
+              status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
               ...(lte ? { entryDate: { lte } } : {}),
             },
           },
@@ -154,7 +154,7 @@ export class SubledgerService {
           where: {
             accountId: { in: accountIds },
             entry: {
-              status: JournalEntryStatus.POSTED,
+              status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
               ...(lte ? { entryDate: { lte } } : {}),
             },
           },
@@ -253,7 +253,7 @@ export class SubledgerService {
         ...(kind === 'customers' ? { customerId: partyId } : { supplierId: partyId }),
         account: { subledger },
         entry: {
-          status: JournalEntryStatus.POSTED,
+          status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
           ...(entryDate ? { entryDate } : {}),
         },
       },

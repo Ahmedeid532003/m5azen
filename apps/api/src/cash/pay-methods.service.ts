@@ -1,12 +1,18 @@
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { PayMethodKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { SequenceService } from '../common/sequence.service';
+import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
+import { seedDefaultChartAndMappings } from '../accounting/mapping.service';
 
 const LEGACY = new Set(['CASH', 'BANK_TRANSFER', 'CHECK', 'CARD', 'INSTAPAY', 'OTHER']);
 
 @Injectable()
 export class PayMethodsService implements OnModuleInit {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private sequence: SequenceService,
+  ) {}
 
   async onModuleInit() {
     await this.ensure();
@@ -42,6 +48,17 @@ export class PayMethodsService implements OnModuleInit {
         balance: data.balance || 0,
       },
     });
+    // ربط دليل الحسابات + رصيد افتتاحي محاسبي إن وُجد
+    try {
+      const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+      if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
+      await ensureCashAccountGlLink(this.prisma, account, {
+        sequence: this.sequence,
+        openingBalance: data.balance || 0,
+      });
+    } catch (error) {
+      console.error('Cash GL link failed', error);
+    }
     return this.prisma.payMethod.create({
       data: { code, name, kind, cashAccountId: account.id, sortOrder: data.accountType === 'BANK' ? 20 : 10 },
       include: { cashAccount: true },
@@ -58,19 +75,32 @@ export class PayMethodsService implements OnModuleInit {
     const accounts = await this.prisma.cashAccount.findMany();
     for (const account of accounts) {
       const linked = await this.prisma.payMethod.findUnique({ where: { cashAccountId: account.id } });
-      if (linked) continue;
-      let code = account.code.trim().toUpperCase();
-      const clash = await this.prisma.payMethod.findUnique({ where: { code } });
-      if (clash) code = `${code}-ACC`;
-      await this.prisma.payMethod.create({
-        data: {
-          code,
-          name: account.name,
-          kind: PayMethodKind.IMMEDIATE,
-          cashAccountId: account.id,
-          sortOrder: account.accountType === 'BANK' ? 20 : 10,
-        },
-      });
+      if (!linked) {
+        let code = account.code.trim().toUpperCase();
+        const clash = await this.prisma.payMethod.findUnique({ where: { code } });
+        if (clash) code = `${code}-ACC`;
+        await this.prisma.payMethod.create({
+          data: {
+            code,
+            name: account.name,
+            kind: PayMethodKind.IMMEDIATE,
+            cashAccountId: account.id,
+            sortOrder: account.accountType === 'BANK' ? 20 : 10,
+          },
+        });
+      }
+      // ربط GL للخزن القديمة اللي مالهاش حساب دليل
+      try {
+        const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+        if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
+        await ensureCashAccountGlLink(this.prisma, account, {
+          sequence: this.sequence,
+          // متضيفش رصيد افتتاحي للخزن القديمة عشان متعملش قيد مزدوج
+          openingBalance: 0,
+        });
+      } catch (error) {
+        console.error('Cash GL ensure failed', account.code, error);
+      }
     }
     await this.remapLegacy(check.id);
   }

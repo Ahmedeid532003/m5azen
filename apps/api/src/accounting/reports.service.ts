@@ -90,9 +90,9 @@ export class AccountingReportsService {
       }
     }
 
-    // ميزان المراجعة يعتمد القيود المرحلة فقط (مش المعكوسة — العكس له قيد POSTED مقابل)
+    // POSTED + REVERSED: قيد العكس POSTED والأصل REVERSED → الصافي صفر بعد الإلغاء
     const lineWhere: Prisma.JournalLineWhereInput = {
-      entry: { status: JournalEntryStatus.POSTED },
+      entry: { status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] } },
     };
     if (opts.costCenterId) lineWhere.costCenterId = opts.costCenterId;
     if (allowedIds) lineWhere.accountId = { in: [...allowedIds] };
@@ -647,7 +647,7 @@ export class AccountingReportsService {
         ...(opts.costCenterId ? { costCenterId: opts.costCenterId } : {}),
         account: { type: { in: [AccountType.REVENUE, AccountType.EXPENSE] }, isPostable: true },
         entry: {
-          status: JournalEntryStatus.POSTED,
+          status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
           ...(entryDate ? { entryDate } : {}),
         },
       },
@@ -870,7 +870,7 @@ export class AccountingReportsService {
       this.prisma.journalLine.findMany({
         where: {
           entry: {
-            status: JournalEntryStatus.POSTED,
+            status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
             ...(entryDate ? { entryDate } : {}),
           },
         },
@@ -892,7 +892,7 @@ export class AccountingReportsService {
         ? this.prisma.journalLine.findMany({
             where: {
               entry: {
-                status: JournalEntryStatus.POSTED,
+                status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
                 entryDate: { lt: fromDate },
               },
               OR: [
@@ -1411,14 +1411,14 @@ export class AccountingReportsService {
       this.prisma.journalLine.findMany({
         where: {
           account: { code: { startsWith: '13' }, isPostable: true },
-          entry: { status: JournalEntryStatus.POSTED, entryDate: { lte: this.parseBound(toDate, true)! } },
+          entry: { status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] }, entryDate: { lte: this.parseBound(toDate, true)! } },
         },
         select: { debit: true, credit: true, entry: { select: { entryDate: true } } },
       }),
       this.prisma.journalLine.findMany({
         where: {
           OR: [{ account: { code: { startsWith: '12' } } }, { account: { subledger: AccountSubledger.AR } }],
-          entry: { status: JournalEntryStatus.POSTED, entryDate: { lte: this.parseBound(toDate, true)! } },
+          entry: { status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] }, entryDate: { lte: this.parseBound(toDate, true)! } },
         },
         select: { debit: true, credit: true },
       }),
@@ -1426,7 +1426,7 @@ export class AccountingReportsService {
         where: {
           account: { code: { in: ['5100'] }, isPostable: true },
           entry: {
-            status: JournalEntryStatus.POSTED,
+            status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
             entryDate: {
               gte: this.parseBound(fromDate),
               lte: this.parseBound(toDate, true),
@@ -1597,7 +1597,7 @@ export class AccountingReportsService {
           costCenterId: { not: null },
           account: { type: { in: [AccountType.REVENUE, AccountType.EXPENSE] }, isPostable: true },
           entry: {
-            status: JournalEntryStatus.POSTED,
+            status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
             ...(entryDate ? { entryDate } : {}),
           },
         },
@@ -1611,7 +1611,7 @@ export class AccountingReportsService {
           costCenterId: null,
           account: { type: AccountType.EXPENSE, isPostable: true },
           entry: {
-            status: JournalEntryStatus.POSTED,
+            status: { in: [JournalEntryStatus.POSTED, JournalEntryStatus.REVERSED] },
             ...(entryDate ? { entryDate } : {}),
           },
         },

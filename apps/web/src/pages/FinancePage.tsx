@@ -36,7 +36,11 @@ export function FinancePage() {
   const [checks, setChecks] = useState<Check[]>([]);
   const [catName, setCatName] = useState('');
   const [expense, setExpense] = useState({ categoryId: '', methodId: '', amount: '' as number | '', notes: '' });
-  const [checkForm, setCheckForm] = useState({ direction: 'IN', checkNumber: '', bankName: '', amount: '' as number | '', dueDate: '' });
+  const [parties, setParties] = useState<{ customers: { id: string; name: string }[]; suppliers: { id: string; name: string }[] }>({ customers: [], suppliers: [] });
+  const [checkForm, setCheckForm] = useState({
+    direction: 'IN', checkNumber: '', bankName: '', amount: '' as number | '', dueDate: '',
+    customerId: '', supplierId: '',
+  });
   const [checkFilter, setCheckFilter] = useState<'ALL' | 'PENDING' | 'IN' | 'OUT'>('ALL');
   const [listPage, setListPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -56,12 +60,14 @@ export function FinancePage() {
       const checkParams = new URLSearchParams(params);
       if (checkFilter === 'PENDING') checkParams.set('status', 'PENDING');
       if (checkFilter === 'IN' || checkFilter === 'OUT') checkParams.set('direction', checkFilter);
-      const [a, cats, ex, ch, fa] = await Promise.all([
+      const [a, cats, ex, ch, fa, customers, suppliers] = await Promise.all([
         api<{ id: string; name: string; kind: 'IMMEDIATE' | 'CHECK' }[]>('/cash/methods'),
         api<{ id: string; name: string }[]>('/finance/expense-categories'),
         api<{ items: Expense[]; total: number; summary: typeof expenseSummary }>(`/finance/expenses?${params}`),
         api<{ items: Check[]; total: number; summary: typeof checkSummary }>(`/finance/checks?${checkParams}`),
         api<{ items: FixedAsset[]; count: number; totalValue: number; capital: number }>('/finance/fixed-assets'),
+        api<{ id: string; name: string }[] | { items: { id: string; name: string }[] }>('/customers?pageSize=500').catch(() => []),
+        api<{ id: string; name: string }[] | { items: { id: string; name: string }[] }>('/suppliers?pageSize=500').catch(() => []),
       ]);
       setMethods(a);
       setCategories(cats);
@@ -73,6 +79,10 @@ export function FinancePage() {
       setCheckSummary(ch.summary);
       setAssets(fa.items);
       setAssetCapital(fa.capital);
+      setParties({
+        customers: Array.isArray(customers) ? customers : customers.items || [],
+        suppliers: Array.isArray(suppliers) ? suppliers : suppliers.items || [],
+      });
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : 'تعذر تحميل البيانات المالية');
     } finally {
@@ -236,15 +246,45 @@ export function FinancePage() {
                 if (!checkForm.checkNumber.trim() || !checkForm.bankName.trim()) return toast.error('أدخل رقم الشيك واسم البنك');
                 if (num(checkForm.amount) <= 0) return toast.error('أدخل مبلغًا أكبر من صفر');
                 if (!checkForm.dueDate) return toast.error('حدد تاريخ الاستحقاق');
-                const ok = await run(() => api('/finance/checks', { method: 'POST', body: JSON.stringify({ ...checkForm, amount: num(checkForm.amount) }) }), 'تم تسجيل الشيك');
-                if (ok) setCheckForm({ ...checkForm, checkNumber: '', bankName: '', amount: '', dueDate: '' });
+                if (checkForm.direction === 'IN' && !checkForm.customerId) return toast.error('اختر العميل للشيك الوارد');
+                if (checkForm.direction === 'OUT' && !checkForm.supplierId) return toast.error('اختر المورد للشيك الصادر');
+                const ok = await run(() => api('/finance/checks', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    direction: checkForm.direction,
+                    checkNumber: checkForm.checkNumber,
+                    bankName: checkForm.bankName,
+                    amount: num(checkForm.amount),
+                    dueDate: checkForm.dueDate,
+                    customerId: checkForm.direction === 'IN' ? checkForm.customerId : undefined,
+                    supplierId: checkForm.direction === 'OUT' ? checkForm.supplierId : undefined,
+                  }),
+                }), 'تم تسجيل الشيك');
+                if (ok) setCheckForm({ ...checkForm, checkNumber: '', bankName: '', amount: '', dueDate: '', customerId: '', supplierId: '' });
               }}
             >
               <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
                 {[['IN', 'شيك وارد'], ['OUT', 'شيك صادر']].map(([v, l]) => (
-                  <button key={v} type="button" onClick={() => setCheckForm({ ...checkForm, direction: v })} className={`h-9 rounded-lg text-[13px] font-bold transition ${checkForm.direction === v ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-500'}`}>{l}</button>
+                  <button key={v} type="button" onClick={() => setCheckForm({ ...checkForm, direction: v, customerId: '', supplierId: '' })} className={`h-9 rounded-lg text-[13px] font-bold transition ${checkForm.direction === v ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-500'}`}>{l}</button>
                 ))}
               </div>
+              {checkForm.direction === 'IN' ? (
+                <div>
+                  <Label>العميل</Label>
+                  <Select value={checkForm.customerId} onChange={(e) => setCheckForm({ ...checkForm, customerId: e.target.value })}>
+                    <option value="">اختر العميل</option>
+                    {parties.customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </Select>
+                </div>
+              ) : (
+                <div>
+                  <Label>المورد</Label>
+                  <Select value={checkForm.supplierId} onChange={(e) => setCheckForm({ ...checkForm, supplierId: e.target.value })}>
+                    <option value="">اختر المورد</option>
+                    {parties.suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </Select>
+                </div>
+              )}
               <div><Label>رقم الشيك</Label><Input value={checkForm.checkNumber} onChange={(e) => setCheckForm({ ...checkForm, checkNumber: e.target.value })} dir="ltr" /></div>
               <div><Label>البنك</Label><Input value={checkForm.bankName} onChange={(e) => setCheckForm({ ...checkForm, bankName: e.target.value })} /></div>
               <div className="grid grid-cols-2 gap-2">

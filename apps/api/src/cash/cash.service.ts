@@ -6,6 +6,8 @@ import { assertPeriodsOpen } from '../settings/period-lock';
 import { pageResult, readPage } from '../common/paging';
 import { PostingService } from '../accounting/posting.service';
 import { QueueService } from '../accounting/queue.service';
+import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
+import { seedDefaultChartAndMappings } from '../accounting/mapping.service';
 
 @Injectable()
 export class CashService {
@@ -20,8 +22,8 @@ export class CashService {
     return this.prisma.cashAccount.findMany({ orderBy: [{ accountType: 'asc' }, { name: 'asc' }] });
   }
 
-  createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
-    return this.prisma.cashAccount.create({
+  async createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
+    const account = await this.prisma.cashAccount.create({
       data: {
         code: data.code,
         name: data.name,
@@ -29,6 +31,17 @@ export class CashService {
         accountType: data.accountType || 'CASH',
       },
     });
+    try {
+      const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
+      if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
+      await ensureCashAccountGlLink(this.prisma, account, {
+        sequence: this.sequence,
+        openingBalance: data.balance ?? 0,
+      });
+    } catch (error) {
+      console.error('Cash GL link failed', error);
+    }
+    return account;
   }
 
   updateAccount(
