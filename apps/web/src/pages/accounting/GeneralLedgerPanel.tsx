@@ -65,7 +65,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   REVERSED: { label: 'معكوس', tone: 'rose' },
 };
 
-const QUICK_CODES = ['1100', '1200', '2100', '1300', '4100', '5100', '5210'];
+const QUICK_CODES = ['CA-CASH01', '1300', '1200', '2100', '4100', '5100', '5250'];
 
 function asList<T>(payload: unknown): T[] {
   if (Array.isArray(payload)) return payload as T[];
@@ -118,11 +118,13 @@ export function GeneralLedgerPanel() {
   );
 
   async function loadAccounts() {
-    const data = await api<unknown>('/accounting/accounts');
+    // includeSystem: عشان تقدر تفتح حركة المخزون/الذمم حتى لو متخفية من دليل الحسابات
+    const data = await api<unknown>('/accounting/accounts?includeSystem=1&activeOnly=1');
     const list = asList<AccountOpt>(data);
     setAccounts(list);
     if (!accountId) {
-      const cash = list.find((a) => a.code === '1100' && a.isPostable !== false);
+      const cash = list.find((a) => a.code?.startsWith('CA-') && a.isPostable !== false)
+        || list.find((a) => a.code === '1100' && a.isPostable !== false);
       if (cash) setAccountId(cash.id);
     }
   }

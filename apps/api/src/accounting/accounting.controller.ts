@@ -266,11 +266,13 @@ export class AccountingController {
     @Query('type') type?: AccountType,
     @Query('q') q?: string,
     @Query('activeOnly') activeOnly?: string,
+    @Query('includeSystem') includeSystem?: string,
   ) {
     return this.accounts.list({
       type,
       q,
       activeOnly: activeOnly === '1' || activeOnly === 'true',
+      includeSystem: includeSystem === '1' || includeSystem === 'true',
     });
   }
 

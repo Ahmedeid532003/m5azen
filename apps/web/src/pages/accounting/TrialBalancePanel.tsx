@@ -120,7 +120,7 @@ export function TrialBalancePanel() {
 
   async function loadMeta() {
     const [acc, cc] = await Promise.all([
-      api<unknown>('/accounting/accounts'),
+      api<unknown>('/accounting/accounts?includeSystem=1&activeOnly=1'),
       api<unknown>('/accounting/cost-centers'),
     ]);
     setAccounts(asList<AccountOpt>(acc));
