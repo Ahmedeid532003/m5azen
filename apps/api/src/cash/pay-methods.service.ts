@@ -2,7 +2,6 @@ import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { PayMethodKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SequenceService } from '../common/sequence.service';
-import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
 const LEGACY = new Set(['CASH', 'BANK_TRANSFER', 'CHECK', 'CARD', 'INSTAPAY', 'OTHER']);
 
 @Injectable()
@@ -46,11 +45,7 @@ export class PayMethodsService implements OnModuleInit {
         balance: data.balance || 0,
       },
     });
-    // ربط تلقائي بدليل الحسابات (+ رصيد افتتاحي إن وُجد)
-    await ensureCashAccountGlLink(this.prisma, account, {
-      sequence: this.sequence,
-      openingBalance: data.balance || 0,
-    });
+    // بدون إنشاء حساب دليل تلقائي — الربط يدوي من دليل الحسابات
     return this.prisma.payMethod.create({
       data: { code, name, kind, cashAccountId: account.id, sortOrder: data.accountType === 'BANK' ? 20 : 10 },
       include: { cashAccount: true },
@@ -80,16 +75,6 @@ export class PayMethodsService implements OnModuleInit {
             sortOrder: account.accountType === 'BANK' ? 20 : 10,
           },
         });
-      }
-      // ربط GL للخزن القديمة اللي مالهاش حساب دليل
-      try {
-        await ensureCashAccountGlLink(this.prisma, account, {
-          sequence: this.sequence,
-          // متضيفش رصيد افتتاحي للخزن القديمة عشان متعملش قيد مزدوج
-          openingBalance: 0,
-        });
-      } catch (error) {
-        console.error('Cash GL ensure failed', account.code, error);
       }
     }
     await this.remapLegacy(check.id);

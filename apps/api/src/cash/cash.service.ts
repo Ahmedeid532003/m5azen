@@ -6,7 +6,7 @@ import { assertPeriodsOpen } from '../settings/period-lock';
 import { pageResult, readPage } from '../common/paging';
 import { PostingService } from '../accounting/posting.service';
 import { QueueService } from '../accounting/queue.service';
-import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
+
 @Injectable()
 export class CashService {
   constructor(
@@ -17,8 +17,7 @@ export class CashService {
   ) {}
 
   async accounts() {
-    // ربط تلقائي دائمًا — أي خزنة بدون دليل تتعمل فور التحميل
-    await this.syncGlLinks();
+    // ممنوع الربط التلقائي — الدليل بيتبني يدوي فقط
     const rows = await this.prisma.cashAccount.findMany({
       orderBy: [{ accountType: 'asc' }, { name: 'asc' }],
     });
@@ -39,28 +38,27 @@ export class CashService {
     }));
   }
 
-  /** يربط كل الخزن غير المربوطة بدليل الحسابات (يُستدعى تلقائيًا) */
+  /** تقرير فقط — مفيش إنشاء حسابات دليل */
   async syncGlLinks() {
-    // لا نزرع دليل الحسابات الكامل هنا — فقط ربط الخزن بحساباتها الظاهرة
     const rows = await this.prisma.cashAccount.findMany();
-    const linked: string[] = [];
-    const failed: { code: string; error: string }[] = [];
-    for (const account of rows) {
-      try {
-        await ensureCashAccountGlLink(this.prisma, account, {
-          sequence: this.sequence,
-          openingBalance: 0,
-        });
-        linked.push(account.code);
-      } catch (error) {
-        failed.push({ code: account.code, error: (error as Error).message });
-      }
-    }
-    return { linked: linked.length, failed };
+    const links = await this.prisma.account.findMany({
+      where: { cashAccountId: { in: rows.map((r) => r.id) } },
+      select: { cashAccountId: true },
+    });
+    const linkedIds = new Set(links.map((l) => l.cashAccountId));
+    const unlinked = rows.filter((r) => !linkedIds.has(r.id)).map((r) => r.code);
+    return {
+      linked: rows.length - unlinked.length,
+      failed: unlinked.map((code) => ({
+        code,
+        error: 'مش مربوط — اربط من دليل الحسابات يدويًا',
+      })),
+    };
   }
 
   async createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
-    const account = await this.prisma.cashAccount.create({
+    // بدون إنشاء حساب دليل تلقائي
+    return this.prisma.cashAccount.create({
       data: {
         code: data.code,
         name: data.name,
@@ -68,11 +66,6 @@ export class CashService {
         accountType: data.accountType || 'CASH',
       },
     });
-    await ensureCashAccountGlLink(this.prisma, account, {
-      sequence: this.sequence,
-      openingBalance: data.balance ?? 0,
-    });
-    return account;
   }
 
   async updateAccount(

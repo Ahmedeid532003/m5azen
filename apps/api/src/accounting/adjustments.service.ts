@@ -1,9 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { AccountType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { JournalService } from './journal.service';
 import { roundMoney } from './money';
-import { normalBalanceForType } from './party';
 
 export type AdjustmentTemplateKey =
   | 'accrued_expense'
@@ -105,25 +103,6 @@ const TEMPLATES: TemplateDef[] = [
 
 const ADJUSTMENT_MARKER = '[قيد تسوية]';
 
-/** حسابات تسوية تُنشأ تلقائيًا إن نقصت من الدليل */
-const ENSURE_ACCOUNTS: {
-  code: string;
-  name: string;
-  type: AccountType;
-  parentCode: string;
-}[] = [
-  { code: '1410', name: 'مصروفات مقدمة', type: AccountType.ASSET, parentCode: '1000' },
-  { code: '1250', name: 'مخصص ديون مشكوك في تحصيلها', type: AccountType.ASSET, parentCode: '1000' },
-  { code: '2320', name: 'مصروفات مستحقة', type: AccountType.LIABILITY, parentCode: '2000' },
-  { code: '2330', name: 'ضريبة دخل مستحقة', type: AccountType.LIABILITY, parentCode: '2000' },
-  { code: '2400', name: 'مخصصات أخرى', type: AccountType.LIABILITY, parentCode: '2000' },
-  { code: '5250', name: 'مصروفات تشغيلية أخرى', type: AccountType.EXPENSE, parentCode: '5200' },
-  { code: '5260', name: 'مصروف الإيجار', type: AccountType.EXPENSE, parentCode: '5200' },
-  { code: '5280', name: 'مصروف ديون مشكوك فيها', type: AccountType.EXPENSE, parentCode: '5200' },
-  { code: '5400', name: 'فروق عملات أجنبية', type: AccountType.EXPENSE, parentCode: '5000' },
-  { code: '5500', name: 'مصروف ضريبة الدخل', type: AccountType.EXPENSE, parentCode: '5000' },
-];
-
 @Injectable()
 export class AdjustmentsService {
   constructor(
@@ -142,35 +121,16 @@ export class AdjustmentsService {
   }
 
   async ensureAdjustmentAccounts() {
-    const created: string[] = [];
-    for (const seed of ENSURE_ACCOUNTS) {
-      const exists = await this.prisma.account.findUnique({ where: { code: seed.code } });
-      if (exists) continue;
-      const parent = await this.prisma.account.findUnique({ where: { code: seed.parentCode } });
-      await this.prisma.account.create({
-        data: {
-          code: seed.code,
-          name: seed.name,
-          type: seed.type,
-          parentId: parent?.id || null,
-          isPostable: true,
-          isActive: true,
-          normalBalance: normalBalanceForType(seed.type),
-        },
-      });
-      created.push(seed.code);
-    }
-    return { created };
+    // ملغي — مفيش إنشاء حسابات تلقائي للتسويات
+    return { created: [] as string[] };
   }
 
   private async resolveAccountId(code: string) {
-    let acc = await this.prisma.account.findUnique({ where: { code } });
-    if (!acc) {
-      await this.ensureAdjustmentAccounts();
-      acc = await this.prisma.account.findUnique({ where: { code } });
-    }
+    const acc = await this.prisma.account.findUnique({ where: { code } });
     if (!acc || !acc.isPostable) {
-      throw new BadRequestException(`الحساب ${code} غير موجود أو غير قابل للترحيل — نفّذ تهيئة الدليل`);
+      throw new BadRequestException(
+        `الحساب ${code} غير موجود أو غير قابل للترحيل — أضفه يدويًا من دليل الحسابات`,
+      );
     }
     return acc;
   }

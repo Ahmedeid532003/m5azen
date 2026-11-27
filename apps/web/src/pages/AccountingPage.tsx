@@ -19,10 +19,9 @@ import { CashFlowPanel } from './accounting/CashFlowPanel';
 import { AdjustmentsPanel } from './accounting/AdjustmentsPanel';
 import { ClosingPanel } from './accounting/ClosingPanel';
 import { BudgetPanel } from './accounting/BudgetPanel';
-import { RatiosPanel } from './accounting/RatiosPanel';
 import { ControlCenterPanel } from './accounting/ControlCenterPanel';
 
-type Tab = 'dashboard' | 'accounts' | 'journals' | 'adjustments' | 'daybook' | 'trial' | 'gl' | 'subledger' | 'statements' | 'closing' | 'budget' | 'ratios' | 'control';
+type Tab = 'dashboard' | 'accounts' | 'journals' | 'adjustments' | 'daybook' | 'trial' | 'gl' | 'subledger' | 'statements' | 'closing' | 'budget' | 'control';
 type StatementView = 'balance' | 'income' | 'cash';
 
 type CashVaultRow = {
@@ -467,7 +466,7 @@ export function AccountingPage() {
         // التحميل داخل مكوّنات القوائم (مركز مالي / دخل / تدفقات)
       } else if (tab === 'closing') {
         // التحميل داخل مكوّن الإقفال المالي
-      } else if (tab === 'budget' || tab === 'ratios' || tab === 'control') {
+      } else if (tab === 'budget' || tab === 'control') {
         // التحميل داخل المكوّنات المتخصصة
       }
     } catch (e) {
@@ -616,7 +615,6 @@ export function AccountingPage() {
     { id: 'statements', label: 'القوائم المالية', icon: Wallet },
     { id: 'closing', label: 'الإقفال المالي', icon: Scale },
     { id: 'budget', label: 'الميزانية التقديرية', icon: Target },
-    { id: 'ratios', label: 'النسب والمؤشرات', icon: LineChart },
     { id: 'control', label: 'مركز الرقابة', icon: Scale },
   ];
 
@@ -741,7 +739,7 @@ export function AccountingPage() {
               { id: 'subledger' as const, title: 'الأستاذ المساعد', hint: 'عملاء وموردين بالتفصيل' },
               { id: 'adjustments' as const, title: 'التسويات', hint: 'مستحقات ومقدمات الفترة' },
               { id: 'budget' as const, title: 'الميزانية التقديرية', hint: 'مخطط مقابل فعلي' },
-              { id: 'ratios' as const, title: 'النسب والمؤشرات', hint: 'سيولة وربحية ومديونية' },
+              { id: 'control' as const, title: 'مركز الرقابة', hint: 'فحص أخطاء وفرق خزنة' },
               { id: 'closing' as const, title: 'الإقفال المالي', hint: 'قفل شهر / سنة' },
             ].map((item) => (
               <button
@@ -1303,8 +1301,6 @@ export function AccountingPage() {
       {tab === 'closing' && <ClosingPanel />}
 
       {tab === 'budget' && <BudgetPanel />}
-
-      {tab === 'ratios' && <RatiosPanel />}
 
       {tab === 'control' && <ControlCenterPanel />}
     </div>

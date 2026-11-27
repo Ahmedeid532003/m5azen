@@ -18,7 +18,6 @@ const ReturnsPage = lazy(() => import('./pages/ReturnsPage').then((m) => ({ defa
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const StockPage = lazy(() => import('./pages/StockPage').then((m) => ({ default: m.StockPage })));
-const ManufacturingPage = lazy(() => import('./pages/ManufacturingPage').then((m) => ({ default: m.ManufacturingPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
 const AccountingPage = lazy(() => import('./pages/AccountingPage').then((m) => ({ default: m.AccountingPage })));
 const HrPage = lazy(() => import('./pages/HrPage').then((m) => ({ default: m.HrPage })));
@@ -61,7 +60,7 @@ export default function App() {
           <Route path="warehouses" element={<PageGuard page="warehouses"><WarehousesPage /></PageGuard>} />
           <Route path="products" element={<PageGuard page="products"><ProductsPage /></PageGuard>} />
           <Route path="stock" element={<PageGuard page="stock"><StockPage /></PageGuard>} />
-          <Route path="manufacturing" element={<PageGuard page="manufacturing"><ManufacturingPage /></PageGuard>} />
+          <Route path="manufacturing" element={<Navigate to="/" replace />} />
           <Route path="suppliers" element={<PageGuard page="suppliers"><SuppliersPage /></PageGuard>} />
           <Route path="customers" element={<PageGuard page="customers"><CustomersPage /></PageGuard>} />
           <Route path="cash" element={<PageGuard page="cash"><CashPage /></PageGuard>} />

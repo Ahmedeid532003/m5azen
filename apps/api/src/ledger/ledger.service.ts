@@ -3,16 +3,6 @@ import { AccountType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SequenceService } from '../common/sequence.service';
 
-const DEFAULTS: { code: string; name: string; type: AccountType }[] = [
-  { code: '1000', name: 'الخزنة', type: AccountType.ASSET },
-  { code: '1100', name: 'العملاء', type: AccountType.ASSET },
-  { code: '1200', name: 'المخزون', type: AccountType.ASSET },
-  { code: '2000', name: 'الموردين', type: AccountType.LIABILITY },
-  { code: '4000', name: 'المبيعات', type: AccountType.REVENUE },
-  { code: '5000', name: 'تكلفة البضاعة', type: AccountType.EXPENSE },
-  { code: '5100', name: 'مصروفات تشغيل', type: AccountType.EXPENSE },
-];
-
 @Injectable()
 export class LedgerService {
   constructor(
@@ -29,14 +19,9 @@ export class LedgerService {
   }
 
   async seedDefaults() {
-    for (const row of DEFAULTS) {
-      await this.prisma.account.upsert({
-        where: { code: row.code },
-        create: row,
-        update: {},
-      });
-    }
-    return this.listAccounts();
+    throw new BadRequestException(
+      'تهيئة دليل الحسابات ملغاة نهائيًا — أضف الحسابات يدويًا من الدليل',
+    );
   }
 
   listEntries() {

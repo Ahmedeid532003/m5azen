@@ -537,23 +537,13 @@ export class ClosingService {
   }
 
   private async ensureRetainedEarningsAccount() {
-    let retained = await this.prisma.account.findUnique({ where: { code: '3200' } });
+    const retained = await this.prisma.account.findUnique({ where: { code: '3200' } });
     if (retained) return retained;
     const openingEquity = await this.prisma.account.findUnique({ where: { code: '3100' } });
     if (openingEquity) return openingEquity;
-
-    retained = await this.prisma.account.create({
-      data: {
-        code: '3200',
-        name: 'أرباح مرحّلة',
-        type: AccountType.EQUITY,
-        normalBalance: normalBalanceForType(AccountType.EQUITY),
-        isPostable: true,
-        isActive: true,
-        sortOrder: 320,
-      },
-    });
-    return retained;
+    throw new BadRequestException(
+      'مفيش حساب أرباح مرحّلة (3200) ولا رأس مال (3100) — أضفهما يدويًا قبل إقفال السنة',
+    );
   }
 
   async closeYear(year: number, userId?: string) {

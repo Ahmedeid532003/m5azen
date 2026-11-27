@@ -3,7 +3,6 @@ export type PageId =
   | 'warehouses'
   | 'products'
   | 'stock'
-  | 'manufacturing'
   | 'suppliers'
   | 'customers'
   | 'sales'
@@ -84,22 +83,6 @@ export const PAGES: PageDef[] = [
     actions: [
       { id: 'adjust', label: 'تسوية' },
       { id: 'transfer', label: 'تحويل' },
-      { id: 'export', label: 'تصدير' },
-    ],
-    fields: [
-      { id: 'cost', label: 'التكلفة' },
-      { id: 'qty', label: 'الكميات' },
-    ],
-  },
-  {
-    id: 'manufacturing',
-    label: 'التصنيع',
-    group: 'المخزون',
-    actions: [
-      { id: 'create', label: 'إضافة' },
-      { id: 'edit', label: 'تعديل' },
-      { id: 'delete', label: 'حذف' },
-      { id: 'confirm', label: 'تأكيد / صرف / استلام' },
       { id: 'export', label: 'تصدير' },
     ],
     fields: [
@@ -337,7 +320,6 @@ export function templateFor(role: string): AccessMap {
       warehouses: off,
       products: grant(true, ['export'], ['sellPrice']),
       stock: grant(true, [], ['qty']),
-      manufacturing: off,
       suppliers: off,
       customers: grant(true, ['create', 'edit', 'export'], ['balance']),
       sales: grant(true, ['create', 'edit', 'delete', 'confirm', 'export'], ['paid']),
@@ -361,7 +343,6 @@ export function templateFor(role: string): AccessMap {
     warehouses: grant(true, ['create', 'edit'], []),
     products: grant(true, ['create', 'edit', 'import', 'export'], ['cost', 'sellPrice']),
     stock: grant(true, ['adjust', 'transfer', 'export'], ['cost', 'qty']),
-    manufacturing: grant(true, ['create', 'edit', 'delete', 'confirm', 'export'], ['cost', 'qty']),
     suppliers: grant(true, ['create', 'edit', 'export'], ['balance']),
     customers: off,
     sales: off,

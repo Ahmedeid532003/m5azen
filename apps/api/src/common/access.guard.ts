@@ -15,7 +15,6 @@ const RULES = [
   { prefix: '/api/purchases', page: 'purchases' },
   { prefix: '/api/products', page: 'products' },
   { prefix: '/api/stock', page: 'stock' },
-  { prefix: '/api/manufacturing', page: 'manufacturing' },
   { prefix: '/api/warehouses', page: 'warehouses' },
   { prefix: '/api/customers', page: 'customers' },
   { prefix: '/api/suppliers', page: 'suppliers' },
@@ -55,13 +54,6 @@ export function actionFor(method: string, path: string, page: PageId) {
   if (/\/backup|\/restore|\/backups|\/desktop-download/.test(path)) return 'backup';
   if (verb === 'GET' || verb === 'HEAD') return /export|xlsx/i.test(path) ? 'export' : 'view';
   if (/\/confirm$/.test(path)) return 'confirm';
-  if (
-    page === 'manufacturing'
-    && /\/(?:release|issue|labor|overhead|waste|receive|close|void)$/.test(path)
-    && verb === 'POST'
-  ) {
-    return 'confirm';
-  }
   if (page === 'cash' && /\/receipts$/.test(path)) return 'receipt';
   if (page === 'cash' && /\/payments$/.test(path)) return 'payment';
   if (/import/.test(path)) return 'import';

@@ -91,7 +91,6 @@ export class PostingService {
 
     const foldedIds: string[] = [];
     let order = opts.lines.reduce((m, l) => Math.max(m, l.lineOrder || 0), 0) + 1;
-    const { ensureCashAccountGlLink } = await import('./cash-gl-link');
 
     for (const tender of cashTenders) {
       if (capacity <= 0) break;
@@ -122,7 +121,14 @@ export class PostingService {
 
       const cash = await this.prisma.cashAccount.findUnique({ where: { id: tender.cashAccountId! } });
       if (!cash) continue;
-      const gl = await ensureCashAccountGlLink(this.prisma, cash, { openingBalance: 0 });
+      const gl = await this.prisma.account.findFirst({
+        where: { cashAccountId: cash.id, isActive: true, isPostable: true },
+      });
+      if (!gl) {
+        throw new BadRequestException(
+          `الخزنة ${cash.code} مش مربوطة بدليل الحسابات — اربطها يدويًا قبل السداد/التحصيل`,
+        );
+      }
       const label = opts.mode === 'PURCHASE' ? `سداد ${tender.number}` : `تحصيل ${tender.number}`;
       opts.lines.push({
         accountId: gl.id,
@@ -226,14 +232,12 @@ export class PostingService {
         });
         if (existing) return existing.id;
       }
-      // الحساب اتمسح من الدليل أو الربط ناقص — أنشئ حساب seed المطلوب للدور فقط
-      const { defaultAccountCodeForRole, ensureSeedAccount } = await import('./mapping.service');
-      const code = defaultAccountCodeForRole(line.role);
-      if (code) {
-        const ensured = await ensureSeedAccount(this.prisma, code);
-        return ensured.id;
+      // ممنوع إنشاء حسابات تلقائيًا — لازم الحساب موجود في الدليل ومربوط
+      if (line.isRequired) {
+        throw new BadRequestException(
+          `الربط المحاسبي لـ ${line.role} يشير لحساب محذوف أو ناقص — أضف الحساب من الدليل وحدّث الربط`,
+        );
       }
-      if (line.isRequired) throw new BadRequestException(`الربط المحاسبي لـ ${line.role} ناقص حساب`);
       return null;
     }
 
@@ -262,25 +266,14 @@ export class PostingService {
       return null;
     }
 
-    let gl = await this.prisma.account.findFirst({
+    const gl = await this.prisma.account.findFirst({
       where: { cashAccountId, isActive: true, isPostable: true },
     });
-    if (!gl) {
-      // اربط الخزنة بالدليل تلقائيًا قبل الترحيل عشان كل حركة تسمع في القيود
-      const cash = await this.prisma.cashAccount.findUnique({ where: { id: cashAccountId } });
-      if (cash) {
-        try {
-          const { ensureCashAccountGlLink } = await import('./cash-gl-link');
-          const linked = await ensureCashAccountGlLink(this.prisma, cash, { openingBalance: 0 });
-          gl = linked;
-        } catch {
-          /* fall through */
-        }
-      }
-    }
     if (gl) return gl.id;
     if (line.isRequired) {
-      throw new BadRequestException('حساب الخزنة مش مربوط بدليل الحسابات — راجع ربط الخزنة من صفحة الخزنة');
+      throw new BadRequestException(
+        'حساب الخزنة مش مربوط بدليل الحسابات — اعمل حساب في الدليل واربطه بالخزنة يدويًا',
+      );
     }
     return null;
   }

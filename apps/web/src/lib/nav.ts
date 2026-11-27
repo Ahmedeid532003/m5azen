@@ -19,7 +19,6 @@ import {
   UserRoundCog,
   Wallet,
   Warehouse,
-  Factory,
 } from 'lucide-react';
 
 export type AppRole = 'ADMIN' | 'ACCOUNTANT' | 'WAREHOUSE' | 'SALES';
@@ -61,7 +60,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/warehouses', label: 'المخازن', page: 'warehouses', icon: Warehouse, keywords: 'مخزن warehouse', shortcut: 'W' },
       { to: '/products', label: 'الأصناف', page: 'products', icon: Package, keywords: 'صنف منتج product استيراد import', shortcut: 'P' },
       { to: '/stock', label: 'المخزون', page: 'stock', icon: Boxes, keywords: 'رصيد حركة stock', shortcut: 'N' },
-      { to: '/manufacturing', label: 'التصنيع', page: 'manufacturing', icon: Factory, keywords: 'إنتاج تصنيع bom wip manufacturing', shortcut: 'M' },
     ],
   },
   {

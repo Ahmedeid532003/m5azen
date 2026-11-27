@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import {
   AccountingEvent,
   AccountingPartyType,
+  CashDirection,
   JournalEntryStatus,
   Prisma,
 } from '@prisma/client';
@@ -13,6 +14,8 @@ import { assertPartyOnLine } from './party';
 import { AuditService } from './audit.service';
 import { closedYearSettingKey } from './closing.util';
 import { isPrismaUniqueConflict } from './queue-errors';
+
+type DbClient = Prisma.TransactionClient | PrismaService;
 
 export type JournalLineInput = {
   accountId: string;
@@ -56,6 +59,63 @@ export class JournalService {
     });
     if (row?.value === '1') {
       throw new BadRequestException(`السنة المالية ${year} مقفولة. مش ينفع ترحيل قيود عليها`);
+    }
+  }
+
+  /**
+   * قيد MANUAL على حساب مربوط بخزنة يحدّث الرصيد التشغيلي + حركة خزنة.
+   * القيود التلقائية (شراء/بيع/مصروف مالية…) بتحدّث الخزنة قبل الترحيل — متتكررش هنا.
+   */
+  private async applyOpsCashFromManualLines(
+    db: DbClient,
+    opts: {
+      sourceType: AccountingEvent;
+      entryNumber: string;
+      description?: string | null;
+      createdById?: string | null;
+      lines: Array<{ accountId: string; debit: number; credit: number }>;
+    },
+  ) {
+    if (opts.sourceType !== AccountingEvent.MANUAL) return;
+
+    const accountIds = [...new Set(opts.lines.map((l) => l.accountId))];
+    const linked = await db.account.findMany({
+      where: { id: { in: accountIds }, cashAccountId: { not: null } },
+      select: { id: true, cashAccountId: true },
+    });
+    if (!linked.length) return;
+
+    const cashByGl = new Map(linked.map((a) => [a.id, a.cashAccountId!]));
+    const deltas = new Map<string, number>();
+    for (const line of opts.lines) {
+      const cashId = cashByGl.get(line.accountId);
+      if (!cashId) continue;
+      const delta = roundMoney(Number(line.debit || 0) - Number(line.credit || 0));
+      if (toCents(delta) === 0) continue;
+      deltas.set(cashId, roundMoney((deltas.get(cashId) || 0) + delta));
+    }
+
+    for (const [cashAccountId, delta] of deltas) {
+      const cash = await db.cashAccount.findUnique({ where: { id: cashAccountId } });
+      if (!cash) continue;
+      if (roundMoney(cash.balance + delta) < -0.005) {
+        throw new BadRequestException(`رصيد الخزنة «${cash.name}» غير كافٍ لحركة القيد`);
+      }
+      await db.cashAccount.update({
+        where: { id: cashAccountId },
+        data: { balance: { increment: delta } },
+      });
+      await db.cashTransaction.create({
+        data: {
+          accountId: cashAccountId,
+          direction: delta >= 0 ? CashDirection.IN : CashDirection.OUT,
+          amount: Math.abs(delta),
+          description: (opts.description?.trim() || `من قيد ${opts.entryNumber}`).slice(0, 500),
+          paymentMethod: '',
+          reference: opts.entryNumber,
+          createdById: opts.createdById || null,
+        },
+      });
     }
   }
 
@@ -187,10 +247,20 @@ export class JournalService {
     await assertPeriodsOpen(this.prisma, existing.entryDate);
     await this.assertFiscalYearOpen(existing.entryDate);
 
-    const updated = await this.prisma.journalEntry.update({
-      where: { id },
-      data: { status: JournalEntryStatus.POSTED, postedAt: new Date() },
-      include: { lines: { include: { account: true }, orderBy: { lineOrder: 'asc' } } },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const posted = await tx.journalEntry.update({
+        where: { id },
+        data: { status: JournalEntryStatus.POSTED, postedAt: new Date() },
+        include: { lines: { include: { account: true }, orderBy: { lineOrder: 'asc' } } },
+      });
+      await this.applyOpsCashFromManualLines(tx, {
+        sourceType: existing.sourceType,
+        entryNumber: posted.number,
+        description: posted.description,
+        createdById: userId || null,
+        lines: posted.lines,
+      });
+      return posted;
     });
     await this.audit.log('JOURNAL_POST', 'JournalEntry', id, userId, existing, updated);
     return updated;
@@ -233,7 +303,7 @@ export class JournalService {
       if (flipped.count !== 1) {
         throw new BadRequestException('تعذر عكس القيد — ربما اتعكس من قبل');
       }
-      return tx.journalEntry.create({
+      const created = await tx.journalEntry.create({
         data: {
           number,
           entryDate,
@@ -264,6 +334,14 @@ export class JournalService {
         },
         include: { lines: { include: { account: true }, orderBy: { lineOrder: 'asc' } } },
       });
+      await this.applyOpsCashFromManualLines(tx, {
+        sourceType: original.sourceType,
+        entryNumber: created.number,
+        description: created.description,
+        createdById: opts.userId || null,
+        lines: created.lines,
+      });
+      return created;
     });
 
     // عكس قيد إقفال السنة يزيل قفل السنة حتى لا تبقى مقفولة بلا قيد فعّال
@@ -470,7 +548,7 @@ export class JournalService {
     });
     const number = `JE-${String(seq.value).padStart(6, '0')}`;
     try {
-      return await db.journalEntry.create({
+      const created = await db.journalEntry.create({
         data: {
           number,
           entryDate,
@@ -486,6 +564,14 @@ export class JournalService {
         },
         include: { lines: { include: { account: true }, orderBy: { lineOrder: 'asc' } } },
       });
+      await this.applyOpsCashFromManualLines(db, {
+        sourceType,
+        entryNumber: created.number,
+        description: created.description,
+        createdById: data.createdById || null,
+        lines: created.lines,
+      });
+      return created;
     } catch (err) {
       // سباق متزامن على (sourceType, sourceId) أو رقم القيد — أعد قراءة الصف الفائز
       if (isPrismaUniqueConflict(err) && sourceId) {

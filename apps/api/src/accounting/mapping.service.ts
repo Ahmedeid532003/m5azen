@@ -356,7 +356,10 @@ export function defaultAccountCodeForRole(role: AccountingRole): string | null {
   return null;
 }
 
-/** ينشئ حساب seed واحد عند الحاجة للترحيل بدون زراعة الدليل بالكامل */
+/**
+ * يرجّع حساب موجود بالكود فقط — ممنوع إنشاء حسابات تلقائيًا.
+ * (الاختبارات تقدر تستدعي seedDefaultChartAndMappings مباشرة لو محتاجة دليل.)
+ */
 export async function ensureSeedAccount(
   prisma: PrismaClient | Prisma.TransactionClient | PrismaService,
   code: string,
@@ -366,38 +369,21 @@ export async function ensureSeedAccount(
     select: { id: true, code: true, isPostable: true },
   });
   if (existing) return existing;
-  const seed = SEED_ACCOUNTS.find((s) => s.code === code);
-  if (!seed) {
-    throw new BadRequestException(`لا يوجد تعريف لحساب ${code} في الدليل الافتراضي`);
-  }
-  let parentId: string | null = null;
-  if (seed.parentCode) {
-    const parent = await ensureSeedAccount(prisma, seed.parentCode);
-    parentId = parent.id;
-    if (parent.isPostable) {
-      await prisma.account.update({ where: { id: parent.id }, data: { isPostable: false } });
-    }
-  }
-  const index = SEED_ACCOUNTS.findIndex((s) => s.code === code);
-  return prisma.account.create({
-    data: {
-      code: seed.code,
-      name: seed.name,
-      type: seed.type,
-      parentId,
-      normalBalance: seed.code === '1510' ? AccountNormalBalance.CREDIT : normalBalanceForType(seed.type),
-      subledger: seed.subledger ?? AccountSubledger.NONE,
-      isPostable: seed.isPostable ?? true,
-      sortOrder: Math.max(0, index) * 10,
-      notes: 'system-seed',
-    },
-    select: { id: true, code: true, isPostable: true },
-  });
+  throw new BadRequestException(
+    `الحساب ${code} غير موجود في الدليل — أضفه يدويًا. التهيئة التلقائية ملغاة`,
+  );
 }
 
+/**
+ * للاختبارات فقط. التشغيل الحي ممنوع — MappingService.seed يرمي خطأ.
+ * لو ALLOW_COA_SEED=1 يشتغل (للـ e2e المحلي).
+ */
 export async function seedDefaultChartAndMappings(
   prisma: PrismaClient | Prisma.TransactionClient | PrismaService,
 ) {
+  if (process.env.ALLOW_COA_SEED !== '1' && process.env.NODE_ENV === 'production') {
+    throw new BadRequestException('تهيئة دليل الحسابات ملغاة نهائيًا');
+  }
   const codeToId = new Map<string, string>();
   for (const [index, seed] of SEED_ACCOUNTS.entries()) {
     const row = await prisma.account.upsert({
@@ -410,7 +396,6 @@ export async function seedDefaultChartAndMappings(
         subledger: seed.subledger ?? AccountSubledger.NONE,
         isPostable: seed.isPostable ?? true,
         sortOrder: index * 10,
-        // يُخفى من دليل الحسابات في الواجهة — للترحيل الداخلي فقط
         notes: 'system-seed',
       },
       update: {
@@ -426,7 +411,6 @@ export async function seedDefaultChartAndMappings(
     codeToId.set(seed.code, row.id);
   }
 
-  // ربط الأبناء بالآباء بعد إنشاء كل الأكواد
   for (const seed of SEED_ACCOUNTS) {
     if (!seed.parentCode) continue;
     const id = codeToId.get(seed.code);
@@ -541,10 +525,8 @@ export class MappingService {
   }
 
   async seed(_userId?: string) {
-    // ملغي: زرع الدليل الكامل بيرجع حسابات فاضية مش مطلوبة.
-    // الحسابات الداخلية بتتعمل واحد واحد عند الترحيل عبر ensureSeedAccount.
     throw new BadRequestException(
-      'تهيئة الدليل ملغاة — الحسابات تظهر تلقائي مع الحركة أو من ربط الخزنة',
+      'تهيئة دليل الحسابات ملغاة نهائيًا — أضف الحسابات يدويًا من الدليل',
     );
   }
 }

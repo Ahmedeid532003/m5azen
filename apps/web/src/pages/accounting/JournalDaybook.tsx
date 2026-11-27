@@ -98,7 +98,7 @@ export function sourcePath(sourceType?: string | null, sourceId?: string | null)
     return { href: `/cash`, label: `خزنة · ${label}` };
   }
   if (type.startsWith('MFG_')) {
-    return { href: `/manufacturing`, label: `تصنيع · ${label}` };
+    return null;
   }
   if (type.startsWith('PAYROLL_')) {
     return { href: `/hr`, label: `موارد بشرية · ${label}` };
