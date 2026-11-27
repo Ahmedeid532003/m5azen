@@ -3,8 +3,6 @@ import { PayMethodKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SequenceService } from '../common/sequence.service';
 import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
-import { seedDefaultChartAndMappings } from '../accounting/mapping.service';
-
 const LEGACY = new Set(['CASH', 'BANK_TRANSFER', 'CHECK', 'CARD', 'INSTAPAY', 'OTHER']);
 
 @Injectable()
@@ -40,8 +38,6 @@ export class PayMethodsService implements OnModuleInit {
     }
     const accountTaken = await this.prisma.cashAccount.findUnique({ where: { code } });
     if (accountTaken) throw new BadRequestException('الكود مستخدم لحساب موجود');
-    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
     const account = await this.prisma.cashAccount.create({
       data: {
         code,
@@ -87,8 +83,6 @@ export class PayMethodsService implements OnModuleInit {
       }
       // ربط GL للخزن القديمة اللي مالهاش حساب دليل
       try {
-        const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-        if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
         await ensureCashAccountGlLink(this.prisma, account, {
           sequence: this.sequence,
           // متضيفش رصيد افتتاحي للخزن القديمة عشان متعملش قيد مزدوج

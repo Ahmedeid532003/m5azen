@@ -66,6 +66,11 @@ async function main() {
     .map((r) => String(r.name));
 
   console.log(`Dropping ${remoteIndexes.length} indexes + ${remoteTables.length} tables…`);
+  try {
+    await remote.execute('PRAGMA foreign_keys=OFF');
+  } catch {
+    /* Turso may ignore; still try drops */
+  }
   for (const name of remoteIndexes) {
     try {
       await remote.execute(`DROP INDEX IF EXISTS "${name}"`);
@@ -75,10 +80,28 @@ async function main() {
   }
   // Multiple passes for FK order
   let left = [...remoteTables];
-  for (let pass = 1; pass <= 30 && left.length; pass++) {
+  for (let pass = 1; pass <= 40 && left.length; pass++) {
     const next = [];
     for (const name of left) {
       try {
+        // فك العلاقات الذاتية قبل الحذف (Account.parentId وغيرها)
+        if (name === 'Account') {
+          try {
+            await remote.execute(
+              `UPDATE "Account" SET "parentId" = NULL, "cashAccountId" = NULL, "costCenterId" = NULL`,
+            );
+          } catch {
+            /* ignore — e.g. CostCenter already dropped */
+          }
+        }
+        if (name === 'CostCenter') {
+          try {
+            await remote.execute(`UPDATE "CostCenter" SET "parentId" = NULL`);
+          } catch {
+            /* ignore */
+          }
+        }
+        // Skip DELETE when child FKs point at already-dropped tables (blocks wipe)
         await remote.execute(`DROP TABLE IF EXISTS "${name}"`);
       } catch {
         next.push(name);
@@ -92,10 +115,9 @@ async function main() {
       });
       if (check.rows.length) left.push(name);
     }
-    if (left.length) console.log(`  drop pass ${pass}: ${left.length} remaining`);
+    if (left.length) console.log(`  drop pass ${pass}: ${left.length} remaining (${left.join(', ')})`);
   }
   if (left.length) {
-    // Last resort: recreate empty by deleting all rows with deferred FKs via raw
     console.error('Could not drop tables:', left.join(', '));
     process.exit(1);
   }

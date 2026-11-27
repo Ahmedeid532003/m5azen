@@ -37,6 +37,7 @@ export async function ensureCashAccountGlLink(
       code,
       name: cash.name,
       type: AccountType.ASSET,
+      // الأب اختياري — لو مفيش دليل كامل تفضل الخزنة حساب جذري ظاهر
       parentId: parent?.id || null,
       isPostable: true,
       isActive: true,

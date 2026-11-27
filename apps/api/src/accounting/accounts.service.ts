@@ -294,14 +294,22 @@ export class AccountsService {
     return row;
   }
 
-  async list(filters: { type?: AccountType; activeOnly?: boolean; q?: string } = {}) {
+  async list(filters: { type?: AccountType; activeOnly?: boolean; q?: string; includeSystem?: boolean } = {}) {
     const where: Prisma.AccountWhereInput = {};
     if (filters.type) where.type = filters.type;
     if (filters.activeOnly) where.isActive = true;
+
+    const and: Prisma.AccountWhereInput[] = [];
+    // دليل الحسابات: خزائن/حسابات المستخدم فقط — حسابات الترحيل الداخلية (system-seed) متخفية
+    if (!filters.includeSystem) {
+      and.push({ OR: [{ cashAccountId: { not: null } }, { NOT: { notes: 'system-seed' } }] });
+    }
     if (filters.q?.trim()) {
       const q = filters.q.trim();
-      where.OR = [{ code: { contains: q } }, { name: { contains: q } }];
+      and.push({ OR: [{ code: { contains: q } }, { name: { contains: q } }] });
     }
+    if (and.length) where.AND = and;
+
     return this.prisma.account.findMany({
       where,
       orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],

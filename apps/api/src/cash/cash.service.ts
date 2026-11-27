@@ -7,8 +7,6 @@ import { pageResult, readPage } from '../common/paging';
 import { PostingService } from '../accounting/posting.service';
 import { QueueService } from '../accounting/queue.service';
 import { ensureCashAccountGlLink } from '../accounting/cash-gl-link';
-import { seedDefaultChartAndMappings } from '../accounting/mapping.service';
-
 @Injectable()
 export class CashService {
   constructor(
@@ -43,8 +41,7 @@ export class CashService {
 
   /** يربط كل الخزن غير المربوطة بدليل الحسابات (يُستدعى تلقائيًا) */
   async syncGlLinks() {
-    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
+    // لا نزرع دليل الحسابات الكامل هنا — فقط ربط الخزن بحساباتها الظاهرة
     const rows = await this.prisma.cashAccount.findMany();
     const linked: string[] = [];
     const failed: { code: string; error: string }[] = [];
@@ -63,8 +60,6 @@ export class CashService {
   }
 
   async createAccount(data: { code: string; name: string; balance?: number; accountType?: string }) {
-    const hasChart = await this.prisma.account.findUnique({ where: { code: '1100' } });
-    if (!hasChart) await seedDefaultChartAndMappings(this.prisma);
     const account = await this.prisma.cashAccount.create({
       data: {
         code: data.code,

@@ -362,6 +362,8 @@ export async function seedDefaultChartAndMappings(
         subledger: seed.subledger ?? AccountSubledger.NONE,
         isPostable: seed.isPostable ?? true,
         sortOrder: index * 10,
+        // يُخفى من دليل الحسابات في الواجهة — للترحيل الداخلي فقط
+        notes: 'system-seed',
       },
       update: {
         name: seed.name,
@@ -370,6 +372,7 @@ export async function seedDefaultChartAndMappings(
         isPostable: seed.isPostable ?? true,
         isActive: true,
         sortOrder: index * 10,
+        notes: 'system-seed',
       },
     });
     codeToId.set(seed.code, row.id);

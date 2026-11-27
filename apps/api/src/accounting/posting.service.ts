@@ -59,6 +59,105 @@ export class PostingService {
     return roundMoney(Math.max(0, Number(subtotal || 0) - Number(discount || 0)));
   }
 
+  /**
+   * يطوي السداد/التحصيل النقدي داخل قيد التأكيد عشان الفاتورة المدفوعة
+   * متظهرش كحركتين بنفس المبلغ (تأكيد + سداد).
+   * يرجع أرقام السندات المضمّنة للكشف لاحقاً.
+   */
+  private async foldCashTendersIntoConfirm(opts: {
+    lines: JournalLineInput[];
+    mode: 'PURCHASE' | 'SALE';
+    clearAccountCode: string;
+    tenders: { id: string; number: string; amount: number; cashAccountId: string | null }[];
+    supplierId?: string | null;
+    customerId?: string | null;
+  }): Promise<string[]> {
+    const cashTenders = opts.tenders.filter(
+      (t) => t.cashAccountId && toCents(roundMoney(t.amount)) > 0,
+    );
+    if (!cashTenders.length) return [];
+
+    const clearAccount = await this.prisma.account.findUnique({
+      where: { code: opts.clearAccountCode },
+    });
+    if (!clearAccount) return [];
+
+    let capacity = 0;
+    for (const line of opts.lines) {
+      if (line.accountId !== clearAccount.id) continue;
+      capacity += opts.mode === 'PURCHASE' ? toCents(line.credit || 0) : toCents(line.debit || 0);
+    }
+    if (capacity <= 0) return [];
+
+    const foldedIds: string[] = [];
+    let order = opts.lines.reduce((m, l) => Math.max(m, l.lineOrder || 0), 0) + 1;
+    const { ensureCashAccountGlLink } = await import('./cash-gl-link');
+
+    for (const tender of cashTenders) {
+      if (capacity <= 0) break;
+      const want = toCents(roundMoney(tender.amount));
+      const takeCents = Math.min(want, capacity);
+      if (takeCents <= 0) continue;
+      const take = fromCents(takeCents);
+
+      // خفّض الذمم بمقدار النقد المطوي
+      let left = takeCents;
+      for (const line of opts.lines) {
+        if (line.accountId !== clearAccount.id || left <= 0) continue;
+        if (opts.mode === 'PURCHASE') {
+          const have = toCents(line.credit || 0);
+          if (have <= 0) continue;
+          const cut = Math.min(have, left);
+          line.credit = fromCents(have - cut);
+          left -= cut;
+        } else {
+          const have = toCents(line.debit || 0);
+          if (have <= 0) continue;
+          const cut = Math.min(have, left);
+          line.debit = fromCents(have - cut);
+          left -= cut;
+        }
+      }
+      capacity -= takeCents;
+
+      const cash = await this.prisma.cashAccount.findUnique({ where: { id: tender.cashAccountId! } });
+      if (!cash) continue;
+      const gl = await ensureCashAccountGlLink(this.prisma, cash, { openingBalance: 0 });
+      const label = opts.mode === 'PURCHASE' ? `سداد ${tender.number}` : `تحصيل ${tender.number}`;
+      opts.lines.push({
+        accountId: gl.id,
+        debit: opts.mode === 'SALE' ? take : 0,
+        credit: opts.mode === 'PURCHASE' ? take : 0,
+        partyType:
+          opts.mode === 'PURCHASE' ? AccountingPartyType.SUPPLIER : AccountingPartyType.CUSTOMER,
+        customerId: opts.mode === 'SALE' ? opts.customerId || null : null,
+        supplierId: opts.mode === 'PURCHASE' ? opts.supplierId || null : null,
+        description: label,
+        lineOrder: order++,
+      });
+      // طي كامل للسند فقط — الجزئي نادر وبيتسجل لاحقاً كسداد منفصل
+      if (takeCents >= want) foldedIds.push(tender.id);
+    }
+
+    // شيل سطور الذمم اللي صفّرت
+    const kept = opts.lines.filter(
+      (l) => toCents(l.debit || 0) > 0 || toCents(l.credit || 0) > 0,
+    );
+    opts.lines.length = 0;
+    opts.lines.push(...kept);
+    return foldedIds;
+  }
+
+  private isTenderFoldedIntoEntry(
+    entry: { lines?: { description?: string | null }[] } | null | undefined,
+    kind: 'سداد' | 'تحصيل',
+    number: string,
+  ) {
+    if (!entry?.lines?.length) return false;
+    const needle = `${kind} ${number}`;
+    return entry.lines.some((l) => (l.description || '').includes(needle));
+  }
+
   private amountFromSource(source: MappingAmountSource, amounts: AmountContext, param?: number | null) {
     switch (source) {
       case MappingAmountSource.DOCUMENT_TOTAL:
@@ -369,11 +468,25 @@ export class PostingService {
         cogsSum,
       },
     });
+    // طي التحصيل النقدي وقت التأكيد — فاتورة نقدية = قيد واحد مش اتنين
+    const receipts = await this.prisma.receipt.findMany({
+      where: { salesInvoiceId: invoiceId },
+      select: { id: true, number: true, amount: true, cashAccountId: true },
+    });
+    const folded = await this.foldCashTendersIntoConfirm({
+      lines,
+      mode: 'SALE',
+      clearAccountCode: '1200',
+      tenders: receipts,
+      customerId: invoice.customerId,
+    });
+    const fullyCash = folded.length > 0 && folded.length === receipts.filter((r) => r.cashAccountId).length
+      && roundMoney(invoice.paidAmount || 0) >= roundMoney(invoice.total || 0) - 0.009;
     return this.postIdempotent({
       event: AccountingEvent.SALE_CONFIRM,
       sourceId,
       entryDate: invoice.invoiceDate,
-      description: `تأكيد بيع ${invoice.number}`,
+      description: fullyCash ? `بيع نقدي ${invoice.number}` : `تأكيد بيع ${invoice.number}`,
       lines,
       createdById: invoice.createdById,
       ...opts,
@@ -383,6 +496,24 @@ export class PostingService {
   async postSaleReceipt(receiptId: string, opts?: { queueId?: string; workerId?: string; claimVersion?: number }) {
     const receipt = await this.prisma.receipt.findUnique({ where: { id: receiptId } });
     if (!receipt) throw new NotFoundException('سند القبض غير موجود');
+    // لو التحصيل اتطوي داخل قيد تأكيد البيع — متكررش المبلغ
+    if (receipt.salesInvoiceId && receipt.cashAccountId) {
+      const confirm = await findActiveDocumentEntry(
+        this.prisma,
+        AccountingEvent.SALE_CONFIRM,
+        receipt.salesInvoiceId,
+      );
+      if (this.isTenderFoldedIntoEntry(confirm, 'تحصيل', receipt.number)) {
+        if (opts?.queueId && opts.workerId != null && opts.claimVersion != null) {
+          try {
+            await this.queue.completePosted(opts.queueId, opts.workerId, opts.claimVersion, confirm!.id);
+          } catch {
+            /* already completed */
+          }
+        }
+        return confirm!;
+      }
+    }
     const { sourceId, active } = await allocateDocumentSourceId(
       this.prisma,
       AccountingEvent.SALE_RECEIPT,
@@ -452,11 +583,25 @@ export class PostingService {
         net: this.documentNet(invoice.subtotal, invoice.discount),
       },
     });
+    // طي السداد النقدي وقت التأكيد — فاتورة مدفوعة = قيد واحد (مخزون من الخزنة)
+    const payments = await this.prisma.payment.findMany({
+      where: { purchaseInvoiceId: invoiceId },
+      select: { id: true, number: true, amount: true, cashAccountId: true },
+    });
+    const folded = await this.foldCashTendersIntoConfirm({
+      lines,
+      mode: 'PURCHASE',
+      clearAccountCode: '2100',
+      tenders: payments,
+      supplierId: invoice.supplierId,
+    });
+    const fullyCash = folded.length > 0 && folded.length === payments.filter((p) => p.cashAccountId).length
+      && roundMoney(invoice.paidAmount || 0) >= roundMoney(invoice.total || 0) - 0.009;
     return this.postIdempotent({
       event: AccountingEvent.PURCHASE_CONFIRM,
       sourceId,
       entryDate: invoice.invoiceDate,
-      description: `تأكيد شراء ${invoice.number}`,
+      description: fullyCash ? `شراء نقدي ${invoice.number}` : `تأكيد شراء ${invoice.number}`,
       lines,
       createdById: invoice.createdById,
       ...opts,
@@ -466,6 +611,24 @@ export class PostingService {
   async postPurchasePayment(paymentId: string, opts?: { queueId?: string; workerId?: string; claimVersion?: number }) {
     const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new NotFoundException('سند السداد غير موجود');
+    // لو السداد اتطوي داخل قيد تأكيد الشراء — متكررش المبلغ
+    if (payment.purchaseInvoiceId && payment.cashAccountId) {
+      const confirm = await findActiveDocumentEntry(
+        this.prisma,
+        AccountingEvent.PURCHASE_CONFIRM,
+        payment.purchaseInvoiceId,
+      );
+      if (this.isTenderFoldedIntoEntry(confirm, 'سداد', payment.number)) {
+        if (opts?.queueId && opts.workerId != null && opts.claimVersion != null) {
+          try {
+            await this.queue.completePosted(opts.queueId, opts.workerId, opts.claimVersion, confirm!.id);
+          } catch {
+            /* already completed */
+          }
+        }
+        return confirm!;
+      }
+    }
     const { sourceId, active } = await allocateDocumentSourceId(
       this.prisma,
       AccountingEvent.PURCHASE_PAYMENT,
