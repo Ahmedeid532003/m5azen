@@ -5,6 +5,7 @@ import { api, formatDate, formatMoney } from '../lib/api';
 import { useConfirm, useToast } from '../lib/feedback';
 import { ProductPicker } from '../components/ProductPicker';
 import { productsForWarehouse } from '../lib/productWarehouse';
+import { visibleWarehouses } from '../lib/warehouses';
 import {
   Badge, Button, Card, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, PrintHeader, SearchBox, Select, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
@@ -176,7 +177,7 @@ export function StockPage() {
       api<{ items: Movement[]; total: number }>(`/stock/movements?${mov}`),
     ]);
     setData(val);
-    setWarehouses(w);
+    setWarehouses(visibleWarehouses(w));
     setProducts(p);
     setMovements(movPageResult.items);
     setMovTotal(movPageResult.total);

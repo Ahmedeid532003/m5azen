@@ -6,6 +6,7 @@ import { DueAmount } from '../components/DueAmount';
 import { AddLineButton, EditorErrors, EditorSection, InvoiceEditor, LineCard, PriceHint, SummaryRow } from '../components/InvoiceEditor';
 import { ProductPicker } from '../components/ProductPicker';
 import { productsForWarehouse } from '../lib/productWarehouse';
+import { visibleWarehouses } from '../lib/warehouses';
 import { TenderEditor, type PayMethodOption, type TenderPart } from '../components/TenderEditor';
 import { useConfirm, usePrompt, useToast } from '../lib/feedback';
 import { useAccess } from '../lib/auth';
@@ -242,7 +243,7 @@ export function SalesPage() {
       api<PayMethodOption[]>('/cash/methods'),
     ]);
     setCustomers(c);
-    setWarehouses(w);
+    setWarehouses(visibleWarehouses(w));
     setProducts(p);
     setAccounts(a);
     setMethods(m);
@@ -1157,7 +1158,7 @@ export function SalesPage() {
                     <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          البطارية واقفة عليك بـ <b className="text-sm">{formatMoney(cp.unitCost || 0)}</b>
+                          الصنف واقف عليك بـ <b className="text-sm">{formatMoney(cp.unitCost || 0)}</b>
                           {' · '}تكلفة البند <b>{formatMoney(cp.totalCost || 0)}</b>
                         </span>
                         {canSeeProfit && (

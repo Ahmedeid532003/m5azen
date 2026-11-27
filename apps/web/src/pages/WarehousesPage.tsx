@@ -8,6 +8,7 @@ import { useColumns } from '../lib/columns';
 import { useConfirm, useToast } from '../lib/feedback';
 import { usePagedList } from '../lib/paging';
 import { FilterOption, IconAction, ListBar } from '../components/ListBar';
+import { visibleWarehouses } from '../lib/warehouses';
 import {
   Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Pager, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
@@ -69,7 +70,7 @@ export function WarehousesPage() {
   ]);
 
   async function load() {
-    setItems(await api<Warehouse[]>('/warehouses'));
+    setItems(visibleWarehouses(await api<Warehouse[]>('/warehouses')));
   }
 
   useEffect(() => {

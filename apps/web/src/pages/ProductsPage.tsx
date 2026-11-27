@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Barcode, Boxes, Coins, Columns3, Package, Pencil, Plus, Tag, Trash2, TrendingDown, TriangleAlert, Upload, Warehouse } from 'lucide-react';
+import { Boxes, Coins, Columns3, Package, Pencil, Plus, Tag, Trash2, TrendingDown, TriangleAlert, Upload, Warehouse } from 'lucide-react';
 import { loadExcel } from '../lib/excel';
 import { api, formatMoney, getApiBase, initialQuery, productImageUrl } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -7,6 +7,7 @@ import { useConfirm, useToast } from '../lib/feedback';
 import { ListBar, IconAction } from '../components/ListBar';
 import { useColumns } from '../lib/columns';
 import { WarehouseMultiSelect } from '../components/WarehouseMultiSelect';
+import { visibleWarehouses } from '../lib/warehouses';
 import {
   Badge, Button, Card, Empty, Field, Input, Label, Modal, NumberInput, PageHeader, Pager, Select, StatCard, StatGrid, Table, Td, Th,
 } from '../components/ui';
@@ -111,7 +112,7 @@ function ProductFormWizard({
   setForm: (form: ProductForm) => void;
   issues: ReturnType<typeof productIssues>;
   categories: { id: string; name: string }[];
-  warehouses: { id: string; name: string }[];
+  warehouses: { id: string; name: string; code?: string }[];
   costPrice?: number;
   onAddCategory: (name: string) => Promise<string>;
   onSubmit: () => void;
@@ -151,12 +152,6 @@ function ProductFormWizard({
             <Select value={normalizeUnit(form.unit)} onChange={(event) => setForm({ ...form, unit: event.target.value })}>
               {UNIT_OPTIONS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
             </Select>
-          </Field>
-          <Field label="مقاس البطارية" icon={<Tag size={16} />} hint="مثال: 55 أمبير / 70 أمبير">
-            <Input value={form.batterySize} onChange={(event) => setForm({ ...form, batterySize: event.target.value })} placeholder="55 أمبير" />
-          </Field>
-          <Field label="الباركود" icon={<Barcode size={16} />} error={issues.errors.barcode}>
-            <Input value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
           </Field>
           <Field label="التصنيف" icon={<Warehouse size={16} />}>
             <Select value={form.categoryId} onChange={(event) => setForm({ ...form, categoryId: event.target.value })}>
@@ -232,7 +227,7 @@ export function ProductsPage() {
   const [stats, setStats] = useState({ total: 0, low: 0, noBarcode: 0, loss: 0, stockValue: 0, units: 0, brands: [] as string[], unitNames: [] as string[] });
   const [fields, setFields] = useState<CustomField[]>([]);
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
-  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string; code?: string }[]>([]);
   const [search, setSearch] = useState(initialQuery);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -246,7 +241,7 @@ export function ProductsPage() {
     fieldType: 'TEXT',
     options: '',
   });
-  const [listFilter, setListFilter] = useState<'all' | 'low' | 'barcode' | 'loss'>('all');
+  const [listFilter, setListFilter] = useState<'all' | 'low' | 'loss'>('all');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>(() => (localStorage.getItem(VIEW_KEY) === 'cards' ? 'cards' : 'table'));
 
   async function load() {
@@ -264,7 +259,7 @@ export function ProductsPage() {
     setStats(products.summary);
     setFields(defs);
     setCategories(cats);
-    setWarehouses(wh);
+    setWarehouses(visibleWarehouses(wh as { id: string; name: string; code?: string }[]));
   }
 
   useEffect(() => { setListPage(1); }, [search, listFilter, pageSize]);
@@ -278,9 +273,7 @@ export function ProductsPage() {
   const pageTo = Math.min(Math.min(listPage, pageCount) * pageSize, total);
   const productColumns = useColumns('m5azen.cols.products', [
     { id: 'sku', label: 'الكود' },
-    { id: 'barcode', label: 'الباركود' },
     { id: 'name', label: 'الاسم' },
-    { id: 'batterySize', label: 'المقاس' },
     { id: 'category', label: 'القسم' },
     { id: 'cost', label: 'سعر الشراء' },
     { id: 'margin', label: 'نسبة الربح' },
@@ -303,7 +296,6 @@ export function ProductsPage() {
     sheet.columns = [
       { header: 'الكود', key: 'sku', width: 16 },
       { header: 'الاسم', key: 'name', width: 28 },
-      { header: 'المقاس', key: 'batterySize', width: 14 },
       { header: 'الوحدة', key: 'unit', width: 12 },
       { header: 'سعر البيع', key: 'salePrice', width: 14 },
       { header: 'الرصيد', key: 'qty', width: 12 },
@@ -316,7 +308,6 @@ export function ProductsPage() {
       sheet.addRow({
         sku: product.sku,
         name: product.name,
-        batterySize: product.batterySize || '',
         unit: product.unit,
         salePrice: product.salePrice,
         qty: product.stockBalances.reduce((sum, row) => sum + row.quantity, 0),
@@ -573,12 +564,11 @@ export function ProductsPage() {
         <StatCard label="إجمالي الأصناف" value={stats.total} hint={`${stats.units.toLocaleString('ar-EG')} وحدة في المخازن`} icon={Package} tone="brand" active={listFilter === 'all'} onClick={() => setListFilter('all')} />
         <StatCard label="قيمة المخزون بالتكلفة" value={formatMoney(stats.stockValue)} hint="سعر الشراء × الرصيد" icon={Coins} tone="emerald" />
         <StatCard label="تحت حد الطلب" value={stats.low} hint="تحتاج إعادة شراء" icon={TriangleAlert} tone="amber" active={listFilter === 'low'} onClick={() => setListFilter('low')} />
-        <StatCard label="بدون باركود" value={stats.noBarcode} hint="أضف باركود لتسريع البيع" icon={Barcode} tone="sky" active={listFilter === 'barcode'} onClick={() => setListFilter('barcode')} />
         <StatCard label="سعر أقل من التكلفة" value={stats.loss} hint="مراجعة التسعير" icon={TrendingDown} tone="rose" active={listFilter === 'loss'} onClick={() => setListFilter('loss')} />
       </StatGrid>
       <Card>
         <div className="mb-4 flex flex-wrap gap-1.5 rounded-xl bg-slate-100/80 p-1 sm:w-fit">
-          {([['all', 'الكل', stats.total], ['low', 'نقص مخزون', stats.low], ['barcode', 'بدون باركود', stats.noBarcode], ['loss', 'سعر خاسر', stats.loss]] as const).map(([key, label, count]) => (
+          {([['all', 'الكل', stats.total], ['low', 'نقص مخزون', stats.low], ['loss', 'سعر خاسر', stats.loss]] as const).map(([key, label, count]) => (
             <button key={key} type="button" onClick={() => setListFilter(key)} className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] font-bold transition ${listFilter === key ? 'bg-white text-brand-800 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-800'}`}>
               {label}
               <span className={`rounded-md px-1.5 text-[11px] tabular-nums ${listFilter === key ? 'bg-brand-50 text-brand-700' : 'bg-white/70 text-slate-500'}`}>{count}</span>
@@ -588,7 +578,7 @@ export function ProductsPage() {
         <ListBar
           search={search}
           onSearch={setSearch}
-          placeholder="بحث بالاسم، الكود، الباركود..."
+          placeholder="بحث بالاسم أو الكود..."
           view={viewMode}
           onView={(mode) => { setViewMode(mode); localStorage.setItem(VIEW_KEY, mode); }}
           onExport={exportProducts}
@@ -608,7 +598,7 @@ export function ProductsPage() {
                       <div className="min-w-0 flex-1">
                         <div className="font-mono text-[11px] font-bold text-brand-700" dir="ltr">{product.sku}</div>
                         <div className="mt-0.5 line-clamp-2 font-bold leading-6 text-slate-900">{product.name}</div>
-                        <div className="text-xs text-muted">{[product.batterySize, product.category?.name].filter(Boolean).join(' · ') || 'بدون مقاس'}</div>
+                        <div className="text-xs text-muted">{product.category?.name || product.unit}</div>
                       </div>
                     </div>
                     <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 text-sm">
@@ -628,9 +618,7 @@ export function ProductsPage() {
               <tr>
                 <Th>الإجراءات</Th>
                 {productColumns.visible('sku') && <Th>الكود</Th>}
-                {productColumns.visible('barcode') && <Th>الباركود</Th>}
                 {productColumns.visible('name') && <Th>الاسم</Th>}
-                {productColumns.visible('batterySize') && <Th>المقاس</Th>}
                 {productColumns.visible('category') && <Th>القسم</Th>}
                 {productColumns.visible('cost') && <Th>سعر الشراء</Th>}
                 {productColumns.visible('margin') && <Th>نسبة الربح</Th>}
@@ -653,7 +641,6 @@ export function ProductsPage() {
                       </div>
                     </Td>
                     {productColumns.visible('sku') && <Td><span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700" dir="ltr">{p.sku}</span></Td>}
-                    {productColumns.visible('barcode') && <Td><span className="font-mono text-xs text-slate-500" dir="ltr">{p.barcode || '—'}</span></Td>}
                     {productColumns.visible('name') && (
                       <Td>
                         <div className="flex min-w-[14rem] items-center gap-3">
@@ -663,13 +650,12 @@ export function ProductsPage() {
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold">
                               <span className={`h-1.5 w-1.5 rounded-full ${low ? 'bg-rose-500' : 'bg-emerald-500'}`} />
                               <span className={low ? 'text-rose-600' : 'text-emerald-700'}>{low ? 'تحت حد الطلب' : 'متوفر'}</span>
-                              <span className="text-muted">· {p.batterySize || p.unit}</span>
+                              <span className="text-muted">· {p.unit}</span>
                             </div>
                           </div>
                         </div>
                       </Td>
                     )}
-                    {productColumns.visible('batterySize') && <Td>{p.batterySize ? <Badge tone="slate">{p.batterySize}</Badge> : <span className="text-muted">—</span>}</Td>}
                     {productColumns.visible('category') && <Td>{p.category?.name ? <Badge tone="brand">{p.category.name}</Badge> : <span className="text-muted">—</span>}</Td>}
                     {productColumns.visible('cost') && <Td className="whitespace-nowrap text-slate-600">{formatMoney(p.costPrice)}</Td>}
                     {productColumns.visible('margin') && <Td><Badge tone={p.costPrice > 0 && p.salePrice < p.costPrice ? 'rose' : 'emerald'}>{margin}</Badge></Td>}

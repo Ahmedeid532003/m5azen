@@ -41,6 +41,7 @@ type DashboardTotals = {
   liabilities?: number;
   equity?: number;
   revenue?: number;
+  actualRevenue?: number;
   expense?: number;
   draftEntries?: number;
   postedEntries?: number;
@@ -692,6 +693,14 @@ export function AccountingPage() {
             <StatCard label="الخصوم" value={formatMoney(dashboard.liabilities || 0)} icon={Scale} tone="rose" onClick={() => setTab('statements')} />
             <StatCard label="حقوق الملكية" value={formatMoney(dashboard.equity || 0)} icon={BookOpen} tone="emerald" onClick={() => setTab('statements')} />
             <StatCard label="الإيرادات" value={formatMoney(dashboard.revenue || 0)} icon={Calculator} tone="emerald" onClick={() => { setTab('statements'); setStatementView('income'); }} />
+            <StatCard
+              label="الإيرادات الفعلية"
+              value={formatMoney(dashboard.actualRevenue || 0)}
+              hint="الفلوس اللي اتتحصلت فعلاً من العملاء"
+              icon={Coins}
+              tone="emerald"
+              onClick={() => setTab('daybook')}
+            />
             <StatCard label="المصروفات" value={formatMoney(dashboard.expense || 0)} icon={ScrollText} tone="amber" onClick={() => { setTab('statements'); setStatementView('income'); }} />
             <StatCard
               label="قيود مسودة"

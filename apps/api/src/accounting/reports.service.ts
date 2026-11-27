@@ -483,11 +483,30 @@ export class AccountingReportsService {
       glBalance: vaultGl.get(a.id) ?? 0,
     }));
 
+    // الإيرادات الفعلية = الفلوس المحصّلة فعلاً من العملاء (سندات القبض)
+    const receiptDate: { gte?: Date; lte?: Date } = {};
+    if (from) {
+      const d = new Date(from);
+      d.setHours(0, 0, 0, 0);
+      receiptDate.gte = d;
+    }
+    if (to) {
+      const d = new Date(to);
+      d.setHours(23, 59, 59, 999);
+      receiptDate.lte = d;
+    }
+    const receiptsSum = await this.prisma.receipt.aggregate({
+      _sum: { amount: true },
+      where: Object.keys(receiptDate).length ? { receivedAt: receiptDate } : undefined,
+    });
+    const actualRevenue = roundMoney(receiptsSum._sum.amount || 0);
+
     return {
       from: from || null,
       to: to || null,
       ...byType,
       netIncome: roundMoney(byType.revenue - byType.expense),
+      actualRevenue,
       draftEntries,
       postedEntries,
       dirtyCogs,

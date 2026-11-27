@@ -6,6 +6,7 @@ import { DueAmount } from '../components/DueAmount';
 import { AddLineButton, EditorErrors, EditorSection, InvoiceEditor, LineCard, PriceHint, SummaryRow } from '../components/InvoiceEditor';
 import { ProductPicker } from '../components/ProductPicker';
 import { productsForWarehouse } from '../lib/productWarehouse';
+import { visibleWarehouses } from '../lib/warehouses';
 import { TenderEditor, type PayMethodOption, type TenderPart } from '../components/TenderEditor';
 import { useConfirm, useToast } from '../lib/feedback';
 import { useColumns } from '../lib/columns';
@@ -15,7 +16,7 @@ import {
   Button, Card, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, Select, StatusBadge, Table, Td, Th, todayIso,
 } from '../components/ui';
 
-type Party = { id: string; name: string };
+type Party = { id: string; name: string; code?: string };
 type Product = { id: string; name: string; sku: string; costPrice: number; warehouses?: { warehouseId: string }[]; barcode?: string | null };
 const emptyPart = (): TenderPart => ({ methodId: '', amount: '' });
 type Line = {
@@ -118,7 +119,7 @@ export function PurchasesPage() {
       api<PayMethodOption[]>('/cash/methods'),
     ]);
     setSuppliers(s);
-    setWarehouses(w);
+    setWarehouses(visibleWarehouses(w));
     setProducts(p);
     setMethods(m);
   }
@@ -587,14 +588,6 @@ export function PurchasesPage() {
                     <Label>خصم البند</Label>
                     <NumberInput value={l.discount} onValueChange={(v) => updateLine(i, { discount: v })} />
                   </div>
-                  <div className="sm:col-span-6">
-                    <Label>رقم التشغيلة (اختياري)</Label>
-                    <Input value={l.batchNumber} onChange={(e) => updateLine(i, { batchNumber: e.target.value })} placeholder="LOT-001" />
-                  </div>
-                  <div className="sm:col-span-6">
-                    <Label>تاريخ الصلاحية (اختياري)</Label>
-                    <Input type="date" value={l.expiryDate} onChange={(e) => updateLine(i, { expiryDate: e.target.value })} />
-                  </div>
                 </div>
               </LineCard>
             ))}
@@ -618,7 +611,7 @@ export function PurchasesPage() {
               quantity: l.quantity,
               unitPrice: l.unitCost,
               total: l.total,
-              meta: [l.batchNumber ? `تشغيلة ${l.batchNumber}` : '', l.expiryDate ? `صلاحية ${formatDate(l.expiryDate)}` : ''].filter(Boolean).join(' · ') || undefined,
+              meta: undefined,
             }))}
             subtotal={view.subtotal}
             discount={view.discount}

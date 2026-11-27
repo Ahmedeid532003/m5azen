@@ -4,6 +4,7 @@ import { api, formatDate, formatMoney } from '../lib/api';
 import { useConfirm, useToast } from '../lib/feedback';
 import { ProductPicker } from '../components/ProductPicker';
 import { productsForWarehouse } from '../lib/productWarehouse';
+import { visibleWarehouses } from '../lib/warehouses';
 import { IconAction } from '../components/ListBar';
 import {
   Badge, Button, Card, CardHeader, Empty, Input, Label, Modal, NumberInput, PageHeader, Pager, SearchBox, Select, StatCard, StatGrid, Table, Td, Th,
@@ -157,7 +158,7 @@ export function ReturnsPage() {
     setSalesSummary(sr.summary);
     setPurchaseSummary(pr.summary);
     setSuppliers(s);
-    setWarehouses(w);
+    setWarehouses(visibleWarehouses(w));
     setProducts(p);
     setAccounts(a);
   }
