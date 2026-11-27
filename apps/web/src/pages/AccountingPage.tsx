@@ -17,13 +17,12 @@ import { IncomeStatementPanel } from './accounting/IncomeStatementPanel';
 import { BalanceSheetPanel } from './accounting/BalanceSheetPanel';
 import { CashFlowPanel } from './accounting/CashFlowPanel';
 import { AdjustmentsPanel } from './accounting/AdjustmentsPanel';
-import { CostCentersPanel } from './accounting/CostCentersPanel';
 import { ClosingPanel } from './accounting/ClosingPanel';
 import { BudgetPanel } from './accounting/BudgetPanel';
 import { RatiosPanel } from './accounting/RatiosPanel';
 import { ControlCenterPanel } from './accounting/ControlCenterPanel';
 
-type Tab = 'dashboard' | 'accounts' | 'journals' | 'adjustments' | 'daybook' | 'trial' | 'gl' | 'subledger' | 'statements' | 'centers' | 'closing' | 'budget' | 'ratios' | 'control';
+type Tab = 'dashboard' | 'accounts' | 'journals' | 'adjustments' | 'daybook' | 'trial' | 'gl' | 'subledger' | 'statements' | 'closing' | 'budget' | 'ratios' | 'control';
 type StatementView = 'balance' | 'income' | 'cash';
 
 type CashVaultRow = {
@@ -311,8 +310,6 @@ export function AccountingPage() {
   const [selectedJournal, setSelectedJournal] = useState<JournalEntry | null>(null);
 
   const [statementView, setStatementView] = useState<StatementView>('balance');
-  const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
-
   const accountOptions = flatAccountOptions(accounts);
   const postableAccounts = accountOptions.filter((a) => a.isPostable && a.isActive);
   const jeTotals = journalTotals(journalForm.lines);
@@ -442,26 +439,20 @@ export function AccountingPage() {
         const data = await api<DashboardTotals>('/accounting/reports/dashboard');
         setDashboard(data || {});
       } else if (tab === 'accounts') {
-        const [tree, centers] = await Promise.all([
-          api<unknown>('/accounting/accounts/tree'),
-          api<unknown>('/accounting/cost-centers'),
-        ]);
+        const tree = await api<unknown>('/accounting/accounts/tree');
         const roots = asList<Account>(tree);
         setAccounts(roots);
-        setCostCenters(asList<CostCenter>(centers));
         setExpandedIds((prev) => {
           if (prev.size) return prev;
           return new Set(roots.map((r) => r.id));
         });
       } else if (tab === 'journals') {
-        const [acc, je, centers] = await Promise.all([
+        const [acc, je] = await Promise.all([
           api<unknown>('/accounting/accounts'),
           api<unknown>('/accounting/journals?pageSize=100'),
-          api<unknown>('/accounting/cost-centers'),
         ]);
         setAccounts(asList<Account>(acc));
         setJournals(asList<JournalEntry>(je));
-        setCostCenters(asList<CostCenter>(centers));
       } else if (tab === 'adjustments') {
         // التحميل داخل مكوّن التسويات
       } else if (tab === 'daybook') {
@@ -474,8 +465,6 @@ export function AccountingPage() {
         // التحميل داخل مكوّن الأستاذ المساعد
       } else if (tab === 'statements') {
         // التحميل داخل مكوّنات القوائم (مركز مالي / دخل / تدفقات)
-      } else if (tab === 'centers') {
-        // التحميل داخل مكوّن مراكز التكلفة
       } else if (tab === 'closing') {
         // التحميل داخل مكوّن الإقفال المالي
       } else if (tab === 'budget' || tab === 'ratios' || tab === 'control') {
@@ -625,7 +614,6 @@ export function AccountingPage() {
     { id: 'gl', label: 'دفتر الأستاذ', icon: LineChart },
     { id: 'subledger', label: 'الأستاذ المساعد', icon: Users },
     { id: 'statements', label: 'القوائم المالية', icon: Wallet },
-    { id: 'centers', label: 'مراكز التكلفة', icon: Target },
     { id: 'closing', label: 'الإقفال المالي', icon: Scale },
     { id: 'budget', label: 'الميزانية التقديرية', icon: Target },
     { id: 'ratios', label: 'النسب والمؤشرات', icon: LineChart },
@@ -755,7 +743,6 @@ export function AccountingPage() {
               { id: 'budget' as const, title: 'الميزانية التقديرية', hint: 'مخطط مقابل فعلي' },
               { id: 'ratios' as const, title: 'النسب والمؤشرات', hint: 'سيولة وربحية ومديونية' },
               { id: 'closing' as const, title: 'الإقفال المالي', hint: 'قفل شهر / سنة' },
-              { id: 'centers' as const, title: 'مراكز التكلفة', hint: 'توزيع المصروف على الأقسام' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -894,18 +881,6 @@ export function AccountingPage() {
                           {ACCOUNT_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                         </Select>
                       </div>
-                    </div>
-                    <div>
-                      <Label>مركز التكلفة</Label>
-                      <Select
-                        value={accountForm.costCenterId}
-                        onChange={(e) => setAccountForm({ ...accountForm, costCenterId: e.target.value })}
-                      >
-                        <option value="">بدون</option>
-                        {costCenters.filter((c) => c.isActive !== false).map((c) => (
-                          <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
-                        ))}
-                      </Select>
                     </div>
                     <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
                       <input
@@ -1076,7 +1051,6 @@ export function AccountingPage() {
                         <th className="px-3 py-2 text-right">الحساب</th>
                         <th className="px-3 py-2 text-right w-28">مدين</th>
                         <th className="px-3 py-2 text-right w-28">دائن</th>
-                        <th className="px-3 py-2 text-right w-36">مركز تكلفة</th>
                         <th className="w-10" />
                       </tr>
                     </thead>
@@ -1105,17 +1079,6 @@ export function AccountingPage() {
                               value={line.credit}
                               onValueChange={(v) => updateJournalLine(idx, { credit: v })}
                             />
-                          </td>
-                          <td className="p-2">
-                            <Select
-                              value={line.costCenterId}
-                              onChange={(e) => updateJournalLine(idx, { costCenterId: e.target.value })}
-                            >
-                              <option value="">—</option>
-                              {costCenters.filter((c) => c.isActive !== false).map((c) => (
-                                <option key={c.id} value={c.id}>{c.code}</option>
-                              ))}
-                            </Select>
                           </td>
                           <td className="p-2">
                             <button
@@ -1336,8 +1299,6 @@ export function AccountingPage() {
           {statementView === 'cash' && <CashFlowPanel />}
         </div>
       )}
-
-      {tab === 'centers' && <CostCentersPanel />}
 
       {tab === 'closing' && <ClosingPanel />}
 

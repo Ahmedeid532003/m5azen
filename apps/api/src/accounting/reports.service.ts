@@ -792,7 +792,6 @@ export class AccountingReportsService {
       { key: 'marketing', label: 'مصروفات تسويقية', amount: -marketing, emphasis: 'normal' as const },
       { key: 'operating_profit', label: 'الربح التشغيلي', amount: operatingProfit, emphasis: 'subtotal' as const, pctOfSales: pct(operatingProfit, sales) },
       { key: 'finance', label: 'مصروفات تمويلية', amount: -finance, emphasis: 'normal' as const },
-      { key: 'pbt', label: 'الربح قبل الضريبة', amount: profitBeforeTax, emphasis: 'subtotal' as const, pctOfSales: pct(profitBeforeTax, sales) },
       { key: 'tax', label: 'ضريبة الدخل', amount: -tax, emphasis: 'normal' as const },
       { key: 'net', label: 'صافي الربح', amount: netIncome, emphasis: 'total' as const, pctOfSales: pct(netIncome, sales) },
     ];

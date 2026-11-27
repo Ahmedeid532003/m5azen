@@ -40,7 +40,6 @@ export function BudgetPanel() {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [accounts, setAccounts] = useState<Acc[]>([]);
-  const [centers, setCenters] = useState<Cc[]>([]);
   const [report, setReport] = useState<{
     rows: VarianceRow[];
     totals: { budget: number; actual: number; variance: number; overCount: number; nearCount: number; approvalRequiredCount: number };
@@ -59,13 +58,11 @@ export function BudgetPanel() {
     setBusy(true);
     setError('');
     try {
-      const [acc, cc, variance] = await Promise.all([
+      const [acc, variance] = await Promise.all([
         api<unknown>('/accounting/accounts'),
-        api<unknown>('/accounting/cost-centers?activeOnly=1'),
         api<typeof report>(`/accounting/budgets/variance?year=${year}&month=${month}`),
       ]);
       setAccounts(asList<Acc>(acc).filter((a) => a.isPostable && a.type === 'EXPENSE'));
-      setCenters(asList<Cc>(cc));
       setReport(variance);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر تحميل الميزانية');
@@ -83,7 +80,7 @@ export function BudgetPanel() {
   async function save() {
     const amount = Number(form.amount);
     if (!(amount > 0)) return toast.error('أدخل مبلغ الميزانية');
-    if (!form.accountId && !form.costCenterId) return toast.error('اختار حساب أو مركز تكلفة');
+    if (!form.accountId) return toast.error('اختار حساب المصروف');
     setBusy(true);
     try {
       await api('/accounting/budgets', {
@@ -92,7 +89,7 @@ export function BudgetPanel() {
           fiscalYear: year,
           fiscalMonth: month,
           accountId: form.accountId || null,
-          costCenterId: form.costCenterId || null,
+          costCenterId: null,
           amount,
           alertThresholdPct: Number(form.alertThresholdPct) || 90,
           requireApprovalOverBudget: form.requireApprovalOverBudget,
@@ -174,15 +171,8 @@ export function BudgetPanel() {
           <div>
             <Label>حساب المصروف</Label>
             <Select value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })}>
-              <option value="">— اختياري —</option>
+              <option value="">— اختار —</option>
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
-            </Select>
-          </div>
-          <div>
-            <Label>مركز التكلفة</Label>
-            <Select value={form.costCenterId} onChange={(e) => setForm({ ...form, costCenterId: e.target.value })}>
-              <option value="">— اختياري —</option>
-              {centers.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
             </Select>
           </div>
           <div>

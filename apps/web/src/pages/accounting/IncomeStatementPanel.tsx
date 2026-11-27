@@ -95,8 +95,6 @@ export function IncomeStatementPanel() {
   const [error, setError] = useState('');
   const [from, setFrom] = useState(monthStartIso);
   const [to, setTo] = useState(todayIso);
-  const [costCenterId, setCostCenterId] = useState('');
-  const [centers, setCenters] = useState<CostCenter[]>([]);
   const [report, setReport] = useState<IncomeReport | null>(null);
   const [compare, setCompare] = useState<IncomeReport | null>(null);
   const [showCompare, setShowCompare] = useState(false);
@@ -107,14 +105,12 @@ export function IncomeStatementPanel() {
     setError('');
     try {
       const params = new URLSearchParams({ from, to });
-      if (costCenterId) params.set('costCenterId', costCenterId);
       const data = await api<IncomeReport>(`/accounting/reports/income-statement?${params}`);
       setReport(data);
 
       if (opts?.compare ?? showCompare) {
         const prev = shiftPeriod(from, to);
         const prevParams = new URLSearchParams({ from: prev.from, to: prev.to });
-        if (costCenterId) prevParams.set('costCenterId', costCenterId);
         const prevData = await api<IncomeReport>(`/accounting/reports/income-statement?${prevParams}`);
         setCompare(prevData);
       } else {
@@ -130,10 +126,7 @@ export function IncomeStatementPanel() {
   }
 
   useEffect(() => {
-    api<unknown>('/accounting/cost-centers')
-      .then((data) => setCenters(asList<CostCenter>(data)))
-      .catch(() => null)
-      .finally(() => load());
+    load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -168,18 +161,15 @@ export function IncomeStatementPanel() {
         <div className="space-y-2 text-sm leading-relaxed text-slate-800">
           <p className="text-base font-extrabold text-slate-900">قائمة الدخل — كسبت ولا خسرت؟</p>
           <p>
-            بتمرّ على مراحل الربح: المبيعات → التكلفة → مجمل الربح → المصروفات → الربح التشغيلي → التمويل والضريبة →
+            بتمرّ على مراحل الربح: المبيعات → التكلفة → مجمل الربح → المصروفات → الربح التشغيلي →
             <strong className="font-extrabold"> صافي الربح</strong>.
-          </p>
-          <p className="text-xs font-semibold text-slate-500">
-            فلتر المصنع/الفرع عبر مركز التكلفة يعرض المربوط مباشرة فقط — التكاليف المشتركة تحتاج سياسة توزيع.
           </p>
         </div>
       </Card>
 
       <Card>
-        <CardHeader title="نطاق التقرير" subtitle="الفترة · المصنع/الفرع · المقارنة" icon={Coins} />
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <CardHeader title="نطاق التقرير" subtitle="الفترة والمقارنة" icon={Coins} />
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <Label>من تاريخ</Label>
             <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -187,15 +177,6 @@ export function IncomeStatementPanel() {
           <div>
             <Label>إلى تاريخ</Label>
             <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          </div>
-          <div>
-            <Label>مصنع / فرع / قطاع (مركز تكلفة)</Label>
-            <Select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)}>
-              <option value="">الشركة بالكامل</option>
-              {centers.filter((c) => c.isActive !== false).map((c) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
-              ))}
-            </Select>
           </div>
           <div className="flex flex-col justify-end gap-2 pb-1">
             <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
@@ -232,7 +213,7 @@ export function IncomeStatementPanel() {
             <div>
               <div className="text-xs font-bold text-slate-500">
                 {formatDate(from)} → {formatDate(to)}
-                {report.costCenter ? ` · ${report.costCenter.code} ${report.costCenter.name}` : ' · الشركة بالكامل'}
+                {' · الشركة بالكامل'}
               </div>
               <div className={`mt-1 flex items-center gap-2 text-xl font-extrabold ${isProfit ? 'text-emerald-800' : 'text-rose-800'}`}>
                 {isProfit ? <TrendingUp size={22} /> : <TrendingDown size={22} />}
@@ -297,6 +278,7 @@ export function IncomeStatementPanel() {
                 <tbody>
                   {report.stages.map((stage) => {
                     if (stage.key === 'other_income' && !stage.amount) return null;
+                    if (stage.key === 'pbt') return null;
                     if (['admin', 'operating', 'marketing', 'finance', 'tax'].includes(stage.key) && !stage.amount) return null;
                     const strong = stage.emphasis !== 'normal';
                     return (
@@ -325,9 +307,6 @@ export function IncomeStatementPanel() {
                 </tbody>
               </Table>
             </div>
-            {report.allocationNote && (
-              <p className="mt-3 text-xs font-semibold leading-relaxed text-slate-500">{report.allocationNote}</p>
-            )}
           </Card>
 
           {showDetails && (

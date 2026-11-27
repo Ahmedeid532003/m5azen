@@ -119,12 +119,8 @@ export function TrialBalancePanel() {
   );
 
   async function loadMeta() {
-    const [acc, cc] = await Promise.all([
-      api<unknown>('/accounting/accounts?includeSystem=1&activeOnly=1'),
-      api<unknown>('/accounting/cost-centers'),
-    ]);
+    const acc = await api<unknown>('/accounting/accounts?includeSystem=1&activeOnly=1');
     setAccounts(asList<AccountOpt>(acc));
-    setCenters(asList<CostCenter>(cc));
   }
 
   async function loadReport(opts?: { compare?: boolean }) {
@@ -143,7 +139,6 @@ export function TrialBalancePanel() {
         includeNonPostable: includeNonPostable ? '1' : '0',
       });
       if (parentId) params.set('parentId', parentId);
-      if (costCenterId) params.set('costCenterId', costCenterId);
 
       const data = await api<TbReport>(`/accounting/reports/trial-balance?${params}`);
       setReport(data);
@@ -259,15 +254,6 @@ export function TrialBalancePanel() {
               <option value="">كل الدليل</option>
               {parents.map((a) => (
                 <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <Label>مركز تكلفة / مصنع</Label>
-            <Select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)}>
-              <option value="">الكل</option>
-              {centers.filter((c) => c.isActive !== false).map((c) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
               ))}
             </Select>
           </div>
