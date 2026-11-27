@@ -760,7 +760,7 @@ export function ProductsPage() {
         <div className="space-y-4">
           <p className="text-sm text-muted">
             حقول عامة اختيارية لكل الأصناف. الصنف اللي مش محتاج حقل معيّن يسيبه فاضي.
-            بيانات التشغيلة والصلاحية تُدخل في فاتورة الشراء وليست هنا.
+            بيانات الصنف الأساسية والأسعار والمخازن من هنا.
           </p>
           {fields.length === 0 ? <Empty text="لا توجد حقول بعد" /> : (
             <Table>
