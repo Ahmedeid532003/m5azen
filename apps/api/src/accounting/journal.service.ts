@@ -313,8 +313,8 @@ export class JournalService {
     const pageSize = Math.min(200, Math.max(1, filters.pageSize || 50));
     const sortAsc = filters.sort === 'asc';
     const where: Prisma.JournalEntryWhereInput = {};
+    const and: Prisma.JournalEntryWhereInput[] = [];
     if (filters.status) where.status = filters.status;
-    if (filters.sourceType) where.sourceType = filters.sourceType;
     if (filters.createdById) where.createdById = filters.createdById;
     if (filters.number?.trim()) {
       where.number = { contains: filters.number.trim() };
@@ -335,14 +335,52 @@ export class JournalService {
         where.entryDate.lte = to;
       }
     }
+
+    // الشراء/البيع النقدي بيتسجل قيد تأكيد واحد فيه السداد/التحصيل مطوي —
+    // فلتر «سداد شراء» و«تحصيل بيع» لازم يرجّع القيود دي كمان
+    if (filters.sourceType === AccountingEvent.PURCHASE_PAYMENT) {
+      and.push({
+        OR: [
+          { sourceType: AccountingEvent.PURCHASE_PAYMENT },
+          {
+            sourceType: AccountingEvent.PURCHASE_CONFIRM,
+            OR: [
+              { description: { contains: 'شراء نقدي' } },
+              { description: { contains: 'سداد' } },
+              { lines: { some: { description: { contains: 'سداد' } } } },
+            ],
+          },
+        ],
+      });
+    } else if (filters.sourceType === AccountingEvent.SALE_RECEIPT) {
+      and.push({
+        OR: [
+          { sourceType: AccountingEvent.SALE_RECEIPT },
+          {
+            sourceType: AccountingEvent.SALE_CONFIRM,
+            OR: [
+              { description: { contains: 'بيع نقدي' } },
+              { description: { contains: 'تحصيل' } },
+              { lines: { some: { description: { contains: 'تحصيل' } } } },
+            ],
+          },
+        ],
+      });
+    } else if (filters.sourceType) {
+      where.sourceType = filters.sourceType;
+    }
+
     if (filters.q?.trim()) {
       const q = filters.q.trim();
-      where.OR = [
-        { number: { contains: q } },
-        { description: { contains: q } },
-        { sourceId: { contains: q } },
-      ];
+      and.push({
+        OR: [
+          { number: { contains: q } },
+          { description: { contains: q } },
+          { sourceId: { contains: q } },
+        ],
+      });
     }
+    if (and.length) where.AND = and;
     const [total, items] = await Promise.all([
       this.prisma.journalEntry.count({ where }),
       this.prisma.journalEntry.findMany({

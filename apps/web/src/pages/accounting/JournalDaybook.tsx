@@ -39,9 +39,9 @@ const SOURCE_OPTIONS: { id: string; label: string }[] = [
   { id: '', label: 'كل المصادر' },
   { id: 'MANUAL', label: 'قيد يدوي' },
   { id: 'SALE_CONFIRM', label: 'تأكيد بيع' },
-  { id: 'SALE_RECEIPT', label: 'تحصيل بيع' },
+  { id: 'SALE_RECEIPT', label: 'تحصيل / بيع نقدي' },
   { id: 'PURCHASE_CONFIRM', label: 'تأكيد شراء' },
-  { id: 'PURCHASE_PAYMENT', label: 'سداد شراء' },
+  { id: 'PURCHASE_PAYMENT', label: 'سداد / شراء نقدي' },
   { id: 'EXPENSE_CREATE', label: 'مصروف' },
   { id: 'SALE_RETURN', label: 'مرتجع بيع' },
   { id: 'PURCHASE_RETURN', label: 'مرتجع شراء' },
@@ -155,7 +155,7 @@ export function JournalDaybook() {
 
       const [je, acc] = await Promise.all([
         api<{ items?: DaybookEntry[]; total?: number } | DaybookEntry[]>(`/accounting/journals?${params}`),
-        accounts.length ? Promise.resolve(null) : api<unknown>('/accounting/accounts'),
+        accounts.length ? Promise.resolve(null) : api<unknown>('/accounting/accounts?includeSystem=1&activeOnly=1'),
       ]);
 
       const items = asList<DaybookEntry>(je);
@@ -312,7 +312,14 @@ export function JournalDaybook() {
           icon={BookMarked}
         />
         {rows.length === 0 ? (
-          <Empty text="مفيش قيود في الفترة دي" hint="وسّع التاريخ أو امسح الفلاتر · القيود اليدوية من تبويب «القيود»" />
+          <Empty
+            text="مفيش قيود في الفترة دي"
+            hint={
+              sourceType === 'PURCHASE_PAYMENT' || sourceType === 'SALE_RECEIPT'
+                ? 'الشراء/البيع النقدي بيظهر كمان تحت «تأكيد شراء/بيع» لأن السداد مطوي في نفس القيد — جرّب تأكيد الشراء أو امسح الفلتر'
+                : 'وسّع التاريخ أو امسح الفلاتر · القيود اليدوية من تبويب «القيود»'
+            }
+          />
         ) : (
           <div className="overflow-auto rounded-xl border border-slate-200">
             <Table>
@@ -334,7 +341,11 @@ export function JournalDaybook() {
                   const credit = (row.lines || []).reduce((s, l) => s + (l.credit || 0), 0);
                   const st = STATUS[row.status] || { label: row.status, tone: 'slate' as Tone };
                   const src = sourcePath(row.sourceType, row.sourceId);
-                  const srcLabel = SOURCE_LABEL[row.sourceType || 'MANUAL'] || row.sourceType || '—';
+                  const srcLabel = row.description?.includes('شراء نقدي')
+                    ? 'شراء نقدي'
+                    : row.description?.includes('بيع نقدي')
+                      ? 'بيع نقدي'
+                      : (SOURCE_LABEL[row.sourceType || 'MANUAL'] || row.sourceType || '—');
                   return (
                     <tr
                       key={row.id}
