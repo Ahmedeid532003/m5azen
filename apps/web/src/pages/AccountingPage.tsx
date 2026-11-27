@@ -27,6 +27,16 @@ import { ControlCenterPanel } from './accounting/ControlCenterPanel';
 type Tab = 'dashboard' | 'accounts' | 'journals' | 'adjustments' | 'daybook' | 'trial' | 'gl' | 'subledger' | 'statements' | 'centers' | 'closing' | 'budget' | 'ratios' | 'control';
 type StatementView = 'balance' | 'income' | 'cash';
 
+type CashVaultRow = {
+  accountId: string;
+  code: string;
+  name: string;
+  cashCode?: string | null;
+  cashName?: string;
+  operationalBalance: number;
+  glBalance: number;
+};
+
 type DashboardTotals = {
   assets?: number;
   liabilities?: number;
@@ -36,7 +46,8 @@ type DashboardTotals = {
   draftEntries?: number;
   postedEntries?: number;
   dirtyCogs?: number;
-  [key: string]: number | undefined;
+  cashVaults?: CashVaultRow[];
+  cashVaultsTotal?: number;
 };
 
 type Account = {
@@ -46,6 +57,7 @@ type Account = {
   type: string;
   isPostable: boolean;
   isActive: boolean;
+  balance?: number;
   normalBalance?: string;
   subledger?: string;
   parentId?: string | null;
@@ -175,6 +187,9 @@ function AccountTreeNode({
         </button>
         <span className="font-mono text-xs font-bold text-slate-500 ltr" dir="ltr">{node.code}</span>
         <span className="min-w-0 flex-1 text-sm font-bold text-slate-800">{node.name}</span>
+        {typeof node.balance === 'number' && (
+          <span className="tabular-nums text-sm font-extrabold text-slate-900">{formatMoney(node.balance)}</span>
+        )}
         {!node.isPostable ? (
           <Badge tone="amber">مجلد تنظيم</Badge>
         ) : (
@@ -677,6 +692,14 @@ export function AccountingPage() {
             </div>
           </Card>
           <StatGrid>
+            <StatCard
+              label="الخزنة في الحسابات"
+              value={formatMoney(dashboard.cashVaultsTotal || 0)}
+              hint={(dashboard.cashVaults || []).map((v) => `${v.code}`).join(' · ') || 'من دفتر الأستاذ'}
+              icon={Wallet}
+              tone="brand"
+              onClick={() => setTab('gl')}
+            />
             <StatCard label="الأصول" value={formatMoney(dashboard.assets || 0)} icon={Landmark} tone="brand" onClick={() => setTab('statements')} />
             <StatCard label="الخصوم" value={formatMoney(dashboard.liabilities || 0)} icon={Scale} tone="rose" onClick={() => setTab('statements')} />
             <StatCard label="حقوق الملكية" value={formatMoney(dashboard.equity || 0)} icon={BookOpen} tone="emerald" onClick={() => setTab('statements')} />
@@ -691,6 +714,41 @@ export function AccountingPage() {
               onClick={() => setTab('journals')}
             />
           </StatGrid>
+          {(dashboard.cashVaults || []).length > 0 && (
+            <Card>
+              <CardHeader
+                title="فلوس الخزنة في الحسابات"
+                subtitle="نفس رصيد صفحة الخزنة — حساب الدليل المربوط بكل خزنة"
+                icon={Wallet}
+              />
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>كود الدليل</Th>
+                    <Th>الاسم</Th>
+                    <Th>رصيد الخزنة</Th>
+                    <Th>رصيد القيود</Th>
+                    <Th></Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(dashboard.cashVaults || []).map((v) => (
+                    <tr key={v.accountId}>
+                      <Td><span className="font-mono" dir="ltr">{v.code}</span></Td>
+                      <Td>{v.cashName || v.name}</Td>
+                      <Td className="tabular-nums font-bold">{formatMoney(v.operationalBalance)}</Td>
+                      <Td className="tabular-nums font-bold">{formatMoney(v.glBalance)}</Td>
+                      <Td>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setTab('gl')}>
+                          دفتر الأستاذ
+                        </Button>
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </Card>
+          )}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
               { id: 'daybook' as const, title: 'دفتر اليومية', hint: 'كل القيود حسب التاريخ' },
@@ -911,7 +969,7 @@ export function AccountingPage() {
                 )}
               />
               {accounts.length === 0 ? (
-                <Empty text="لسه مفيش دليل" hint="اضغط «تهيئة الدليل» أعلى الصفحة مرة واحدة" />
+                <Empty text="لسه مفيش حسابات ظاهرة" hint="الحسابات بتظهر هنا لما يكون عليها حركة أو تبقى مربوطة بخزنة" />
               ) : (
                 <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
                   {accounts.map((root) => (

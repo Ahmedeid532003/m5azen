@@ -37,7 +37,7 @@ type SeedAccount = {
 };
 
 /** رؤوس تجميعية + أوراق الربط الحالية (أكواد الأوراق ثابتة حتى لا تنكسر الـ mappings) */
-const SEED_ACCOUNTS: SeedAccount[] = [
+export const SEED_ACCOUNTS: SeedAccount[] = [
   { code: '1000', name: 'الأصول', type: AccountType.ASSET, isPostable: false },
   { code: '2000', name: 'الالتزامات', type: AccountType.LIABILITY, isPostable: false },
   { code: '3000', name: 'حقوق الملكية', type: AccountType.EQUITY, isPostable: false },
@@ -346,6 +346,50 @@ const SEED_MAPPINGS: { event: AccountingEvent; lines: SeedMappingLine[] }[] = [
     ],
   },
 ];
+
+/** كود الحساب الافتراضي لأول ظهور للدور في الربط */
+export function defaultAccountCodeForRole(role: AccountingRole): string | null {
+  for (const mapping of SEED_MAPPINGS) {
+    const hit = mapping.lines.find((l) => l.role === role && l.accountCode);
+    if (hit?.accountCode) return hit.accountCode;
+  }
+  return null;
+}
+
+/** ينشئ حساب seed واحد عند الحاجة للترحيل بدون زراعة الدليل بالكامل */
+export async function ensureSeedAccount(
+  prisma: PrismaClient | Prisma.TransactionClient | PrismaService,
+  code: string,
+) {
+  const existing = await prisma.account.findUnique({ where: { code } });
+  if (existing) return existing;
+  const seed = SEED_ACCOUNTS.find((s) => s.code === code);
+  if (!seed) {
+    throw new BadRequestException(`لا يوجد تعريف لحساب ${code} في الدليل الافتراضي`);
+  }
+  let parentId: string | null = null;
+  if (seed.parentCode) {
+    const parent = await ensureSeedAccount(prisma, seed.parentCode);
+    parentId = parent.id;
+    if (parent.isPostable) {
+      await prisma.account.update({ where: { id: parent.id }, data: { isPostable: false } });
+    }
+  }
+  const index = SEED_ACCOUNTS.findIndex((s) => s.code === code);
+  return prisma.account.create({
+    data: {
+      code: seed.code,
+      name: seed.name,
+      type: seed.type,
+      parentId,
+      normalBalance: seed.code === '1510' ? AccountNormalBalance.CREDIT : normalBalanceForType(seed.type),
+      subledger: seed.subledger ?? AccountSubledger.NONE,
+      isPostable: seed.isPostable ?? true,
+      sortOrder: Math.max(0, index) * 10,
+      notes: 'system-seed',
+    },
+  });
+}
 
 export async function seedDefaultChartAndMappings(
   prisma: PrismaClient | Prisma.TransactionClient | PrismaService,

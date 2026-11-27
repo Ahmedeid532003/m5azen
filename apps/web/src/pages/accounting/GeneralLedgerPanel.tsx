@@ -317,7 +317,7 @@ export function GeneralLedgerPanel() {
       {error && <Card><ErrorState text={error} onRetry={() => loadReport()} /></Card>}
 
       {!accountId ? (
-        <Card><Empty text="اختار حسابًا من الأزرار أو القائمة" hint="ابدأ بالخزنة 1100 لو حابب تشوف الفلوس الداخلة والطلعة" /></Card>
+        <Card><Empty text="اختار حسابًا من الأزرار أو القائمة" hint="ابدأ بالخزنة الرئيسية CA-CASH01 لو حابب تشوف الفلوس الداخلة والطلعة" /></Card>
       ) : report && (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -219,11 +219,22 @@ export class PostingService {
     }
 
     if (line.resolutionMode === AccountResolutionMode.FIXED) {
-      if (!line.accountId) {
-        if (line.isRequired) throw new BadRequestException(`الربط المحاسبي لـ ${line.role} ناقص حساب`);
-        return null;
+      if (line.accountId) {
+        const existing = await this.prisma.account.findUnique({
+          where: { id: line.accountId },
+          select: { id: true },
+        });
+        if (existing) return existing.id;
       }
-      return line.accountId;
+      // الحساب اتمسح من الدليل أو الربط ناقص — أنشئ حساب seed المطلوب للدور فقط
+      const { defaultAccountCodeForRole, ensureSeedAccount } = await import('./mapping.service');
+      const code = defaultAccountCodeForRole(line.role);
+      if (code) {
+        const ensured = await ensureSeedAccount(this.prisma, code);
+        return ensured.id;
+      }
+      if (line.isRequired) throw new BadRequestException(`الربط المحاسبي لـ ${line.role} ناقص حساب`);
+      return null;
     }
 
     let cashAccountId = ctx.cashAccountId || null;

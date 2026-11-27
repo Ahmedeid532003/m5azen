@@ -444,6 +444,45 @@ export class AccountingReportsService {
       where: { status: { in: ['POSTED', 'REVERSED'] } },
     });
     const dirtyCogs = await this.prisma.accountingCogsDirty.count();
+
+    // أرصدة الخزن الظاهرة في الحسابات (مربوطة بقيود الدليل)
+    const vaultAccounts = await this.prisma.account.findMany({
+      where: { cashAccountId: { not: null }, isActive: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        cashAccountId: true,
+        cashAccount: { select: { code: true, name: true, balance: true } },
+      },
+      orderBy: { code: 'asc' },
+    });
+    const vaultSums = vaultAccounts.length
+      ? await this.prisma.journalLine.groupBy({
+          by: ['accountId'],
+          where: {
+            accountId: { in: vaultAccounts.map((a) => a.id) },
+            entry: { status: { in: ['POSTED', 'REVERSED'] } },
+          },
+          _sum: { debit: true, credit: true },
+        })
+      : [];
+    const vaultGl = new Map(
+      vaultSums.map((s) => [
+        s.accountId,
+        roundMoney((s._sum.debit || 0) - (s._sum.credit || 0)),
+      ]),
+    );
+    const cashVaults = vaultAccounts.map((a) => ({
+      accountId: a.id,
+      code: a.code,
+      name: a.name,
+      cashCode: a.cashAccount?.code || null,
+      cashName: a.cashAccount?.name || a.name,
+      operationalBalance: roundMoney(a.cashAccount?.balance || 0),
+      glBalance: vaultGl.get(a.id) ?? 0,
+    }));
+
     return {
       from: from || null,
       to: to || null,
@@ -453,6 +492,8 @@ export class AccountingReportsService {
       postedEntries,
       dirtyCogs,
       trialBalance: tb.totals,
+      cashVaults,
+      cashVaultsTotal: roundMoney(cashVaults.reduce((s, v) => s + v.glBalance, 0)),
     };
   }
 

@@ -300,9 +300,15 @@ export class AccountsService {
     if (filters.activeOnly) where.isActive = true;
 
     const and: Prisma.AccountWhereInput[] = [];
-    // دليل الحسابات: خزائن/حسابات المستخدم فقط — حسابات الترحيل الداخلية (system-seed) متخفية
+    // دليل الحسابات: خزائن + حسابات عليها حركة + حسابات المستخدم — بدون بذور النظام الفارغة
     if (!filters.includeSystem) {
-      and.push({ OR: [{ cashAccountId: { not: null } }, { NOT: { notes: 'system-seed' } }] });
+      and.push({
+        OR: [
+          { cashAccountId: { not: null } },
+          { journalLines: { some: {} } },
+          { NOT: { notes: 'system-seed' } },
+        ],
+      });
     }
     if (filters.q?.trim()) {
       const q = filters.q.trim();
@@ -310,11 +316,29 @@ export class AccountsService {
     }
     if (and.length) where.AND = and;
 
-    return this.prisma.account.findMany({
+    const rows = await this.prisma.account.findMany({
       where,
       orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
       include: { costCenter: { select: { id: true, code: true, name: true } } },
     });
+
+    if (!rows.length) return [];
+
+    const sums = await this.prisma.journalLine.groupBy({
+      by: ['accountId'],
+      where: {
+        accountId: { in: rows.map((r) => r.id) },
+        entry: { status: { in: ['POSTED', 'REVERSED'] } },
+      },
+      _sum: { debit: true, credit: true },
+    });
+    const bal = new Map(
+      sums.map((s) => [
+        s.accountId,
+        Math.round(((s._sum.debit || 0) - (s._sum.credit || 0)) * 100) / 100,
+      ]),
+    );
+    return rows.map((r) => ({ ...r, balance: bal.get(r.id) ?? 0 }));
   }
 
   async tree(activeOnly = false) {
